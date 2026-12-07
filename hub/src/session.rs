@@ -17,8 +17,8 @@ use serde_json::{Value, json};
 
 use crate::hub::Hub;
 use crate::jsonrpc::{self, Kind};
-use crate::log;
 use crate::server::Server;
+use crate::{log, skill_methods, skills};
 
 pub const SUPPORTED_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -41,6 +41,8 @@ pub struct Session {
     context: Mutex<Value>,
     client: Mutex<Value>,
     initialized: AtomicBool,
+    /// True when this session's `initialize` advertised the skills extension.
+    skills: AtomicBool,
     upstream: Mutex<HashMap<String, Upstream>>,
     next_upstream: AtomicU64,
 }
@@ -54,6 +56,7 @@ impl Session {
             context: Mutex::new(Value::Null),
             client: Mutex::new(Value::Null),
             initialized: AtomicBool::new(false),
+            skills: AtomicBool::new(false),
             upstream: Mutex::new(HashMap::new()),
             next_upstream: AtomicU64::new(1),
         }
@@ -66,6 +69,11 @@ impl Session {
     /// True once the session ran `initialize` (it may hear list_changed).
     pub fn is_initialized(&self) -> bool {
         self.initialized.load(Ordering::SeqCst)
+    }
+
+    /// True when the hub told this session it serves skills.
+    pub fn offered_skills(&self) -> bool {
+        self.skills.load(Ordering::SeqCst)
     }
 
     pub fn context(&self) -> Value {
@@ -136,7 +144,9 @@ impl Session {
     }
 }
 
-pub fn initialize_result(params: &Value, instructions: &str) -> Value {
+/// The hub's `initialize` result. The skills extension is declared (with
+/// directory reads) only when there's a skill source.
+pub fn initialize_result(params: &Value, instructions: &str, offer_skills: bool) -> Value {
     let requested = params
         .get("protocolVersion")
         .and_then(Value::as_str)
@@ -146,9 +156,13 @@ pub fn initialize_result(params: &Value, instructions: &str) -> Value {
     } else {
         SUPPORTED_VERSIONS[0]
     };
+    let mut capabilities = json!({"tools": {"listChanged": true}});
+    if offer_skills {
+        capabilities["extensions"] = json!({skills::EXTENSION: {"directoryRead": true}});
+    }
     json!({
         "protocolVersion": version,
-        "capabilities": {"tools": {"listChanged": true}},
+        "capabilities": capabilities,
         "serverInfo": {"name": "mcp-hub", "version": crate::VERSION},
         "instructions": instructions,
     })
@@ -202,10 +216,13 @@ fn handle(hub: &Arc<Hub>, session: &Arc<Session>, msg: Value) {
                     *session.client.lock().unwrap() =
                         params.get("clientInfo").cloned().unwrap_or(Value::Null);
                     hub.wait_catalog(prime_wait());
-                    let instructions = hub.catalog().instructions.clone();
+                    let catalog = hub.catalog();
+                    session
+                        .skills
+                        .store(catalog.skills_enabled, Ordering::SeqCst);
                     session.send(&jsonrpc::result(
                         &id,
-                        initialize_result(&params, &instructions),
+                        initialize_result(&params, &catalog.instructions, catalog.skills_enabled),
                     ));
                     session.initialized.store(true, Ordering::SeqCst);
                 }
@@ -219,6 +236,23 @@ fn handle(hub: &Arc<Hub>, session: &Arc<Session>, msg: Value) {
                     let hub = hub.clone();
                     let session = session.clone();
                     thread::spawn(move || call_tool(&hub, &session, &id, params));
+                }
+                "skills/list" | "skills/get" | "resources/read" | "resources/directory/read" => {
+                    let hub = hub.clone();
+                    let session = session.clone();
+                    let method = method.to_string();
+                    thread::spawn(move || {
+                        let r = match method.as_str() {
+                            "skills/list" => skill_methods::list(&hub, &params),
+                            "skills/get" => skill_methods::get(&hub, &params),
+                            "resources/read" => skill_methods::read(&hub, &session, &params),
+                            _ => skill_methods::directory(&hub, &session, &params),
+                        };
+                        session.send(&match r {
+                            Ok(result) => jsonrpc::result(&id, result),
+                            Err((code, message)) => jsonrpc::error(&id, code, &message),
+                        });
+                    });
                 }
                 "resources/list" => session.send(&jsonrpc::result(&id, json!({"resources": []}))),
                 "resources/templates/list" => {

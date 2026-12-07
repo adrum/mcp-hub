@@ -31,6 +31,7 @@ pub mod registry;
 pub mod server;
 pub mod session;
 pub mod sha256;
+pub mod skill_methods;
 pub mod skills;
 pub mod sys;
 pub mod ws;
