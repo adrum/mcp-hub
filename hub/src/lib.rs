@@ -14,12 +14,15 @@ pub const VERSION: &str = match option_env!("MCP_HUB_VERSION") {
     None => env!("CARGO_PKG_VERSION"),
 };
 
+pub mod b64;
 pub mod cache;
 pub mod catalog;
 pub mod cli;
+pub mod frontmatter;
 pub mod hub;
 pub mod import;
 pub mod jsonrpc;
+pub mod local_skills;
 pub mod log;
 pub mod names;
 pub mod paths;
@@ -27,5 +30,7 @@ pub mod proxy;
 pub mod registry;
 pub mod server;
 pub mod session;
+pub mod sha256;
+pub mod skills;
 pub mod sys;
 pub mod ws;
