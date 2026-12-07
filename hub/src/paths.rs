@@ -82,3 +82,33 @@ pub fn tilde(path: &Path) -> String {
         _ => path.display().to_string(),
     }
 }
+
+/// PATH for the servers the hub starts: the hub's own PATH plus the usual
+/// install locations. Under launchd the hub's PATH is only
+/// `/usr/bin:/bin:/usr/sbin:/sbin`, where `npx`, `uv` and friends aren't.
+pub fn child_path() -> String {
+    let home = user_home();
+    let mut dirs: Vec<String> = std::env::var("PATH")
+        .unwrap_or_default()
+        .split(':')
+        .filter(|d| !d.is_empty())
+        .map(str::to_string)
+        .collect();
+    let extra = [
+        "/opt/homebrew/bin".to_string(),
+        "/opt/homebrew/sbin".to_string(),
+        "/usr/local/bin".to_string(),
+        home.join(".local/bin").display().to_string(),
+        home.join(".cargo/bin").display().to_string(),
+        "/usr/bin".to_string(),
+        "/bin".to_string(),
+        "/usr/sbin".to_string(),
+        "/sbin".to_string(),
+    ];
+    for d in extra {
+        if !dirs.contains(&d) {
+            dirs.push(d);
+        }
+    }
+    dirs.join(":")
+}
