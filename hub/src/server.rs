@@ -28,7 +28,7 @@ use crate::hub::Hub;
 use crate::jsonrpc::{self, Kind};
 use crate::registry::ServerSpec;
 use crate::session::Session;
-use crate::{cache, hlog, log, paths, sys};
+use crate::{cache, hlog, log, paths, skills, sys};
 
 pub const BACKOFF_BASE: Duration = Duration::from_millis(500);
 pub const BACKOFF_MAX: Duration = Duration::from_secs(30);
@@ -43,6 +43,25 @@ pub const READY_WAIT: Duration = Duration::from_secs(90);
 /// How long a stopped child gets to exit on SIGTERM before SIGKILL.
 pub const STOP_GRACE: Duration = Duration::from_secs(3);
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
+/// How long a session's read (a skill file, a directory) may take.
+pub const READ_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// A JSON-RPC error from a child, or the hub's own reason a request failed
+/// (with `INTERNAL_ERROR`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RpcError {
+    pub code: i64,
+    pub message: String,
+}
+
+impl RpcError {
+    pub fn internal(message: impl Into<String>) -> RpcError {
+        RpcError {
+            code: jsonrpc::INTERNAL_ERROR,
+            message: message.into(),
+        }
+    }
+}
 
 pub fn backoff(crashes: u32) -> Duration {
     let factor = 1u32 << crashes.saturating_sub(1).min(16);
@@ -67,8 +86,8 @@ enum Pending {
         orig_id: Value,
         token: Option<String>,
     },
-    /// The hub's own request (`initialize`, `tools/list`).
-    Internal(mpsc::Sender<Result<Value, String>>),
+    /// The hub's own request (`initialize`, `tools/list`, a skill read).
+    Internal(mpsc::Sender<Result<Value, RpcError>>),
 }
 
 struct State {
@@ -399,12 +418,14 @@ impl Server {
             &jsonrpc::notification("notifications/initialized", json!({})),
         )?;
         let tools = self.list_tools(generation)?;
+        let skills = self.list_skills(generation, &init);
         let fp = cache::fingerprint(&spec, &l.cwd, &l.path_env);
-        let entry = cache::Entry::from_initialize(fp, &init, tools);
+        let entry = cache::Entry::from_initialize(fp, &init, tools, skills);
         if let Err(e) = cache::save(&self.cache_dir, &self.name, &entry) {
             hlog!("[{}] {e}", self.name);
         }
         let count = entry.tools.len();
+        let skill_count = entry.skills.as_ref().map(Vec::len);
         *self.info.lock().unwrap() = Some(entry);
         {
             let mut st = self.lock();
@@ -416,32 +437,72 @@ impl Server {
             st.prime_failed = false;
         }
         self.changed.notify_all();
-        hlog!("[{}] ready with {count} tools", self.name);
+        match skill_count {
+            Some(n) => hlog!("[{}] ready with {count} tools and {n} skills", self.name),
+            None => hlog!("[{}] ready with {count} tools", self.name),
+        }
         if let Some(hub) = self.hub() {
             hub.rebuild_catalog();
         }
         Ok(())
     }
 
-    /// `tools/list`, following `nextCursor`.
-    fn list_tools(&self, generation: u64) -> Result<Vec<Value>, String> {
-        let mut tools = Vec::new();
+    /// Every page of a list (`tools/list`, `skills/list`, ...), following
+    /// `nextCursor`.
+    fn pages(
+        &self,
+        generation: u64,
+        method: &str,
+        key: &str,
+        params: &Value,
+        timeout: Duration,
+    ) -> Result<Vec<Value>, RpcError> {
+        let mut items = Vec::new();
         let mut cursor: Option<Value> = None;
-        for _ in 0..100 {
-            let params = match &cursor {
-                Some(c) => json!({"cursor": c}),
-                None => json!({}),
-            };
-            let page = self.request(generation, "tools/list", params, START_TIMEOUT)?;
-            if let Some(list) = page.get("tools").and_then(Value::as_array) {
-                tools.extend(list.iter().cloned());
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..skills::MAX_PAGES {
+            let mut page_params = if params.is_object() { params.clone() } else { json!({}) };
+            if let Some(c) = &cursor {
+                page_params["cursor"] = c.clone();
+            }
+            let page = self.request_raw(generation, method, page_params, timeout)?;
+            if let Some(list) = page.get(key).and_then(Value::as_array) {
+                items.extend(list.iter().cloned());
             }
             cursor = page.get("nextCursor").filter(|c| !c.is_null()).cloned();
-            if cursor.is_none() {
-                break;
+            match &cursor {
+                Some(c) if seen.insert(c.to_string()) => {}
+                _ => break,
             }
         }
-        Ok(tools)
+        Ok(items)
+    }
+
+    /// `tools/list`, every page.
+    fn list_tools(&self, generation: u64) -> Result<Vec<Value>, String> {
+        self.pages(generation, "tools/list", "tools", &json!({}), START_TIMEOUT)
+            .map_err(|e| e.message)
+    }
+
+    /// `skills/list`, every page, when the child declared the skills
+    /// extension; entries a client would refuse are dropped and logged. A
+    /// failed list counts as none: the tools stand on their own.
+    fn list_skills(&self, generation: u64, init: &Value) -> Option<Vec<Value>> {
+        let caps = init.get("capabilities").cloned().unwrap_or(Value::Null);
+        skills::extension(&caps)?;
+        match self.pages(generation, "skills/list", "skills", &json!({}), START_TIMEOUT) {
+            Ok(listed) => {
+                let (kept, skipped) = skills::keep_entries(&listed);
+                for (uri, why) in skipped {
+                    hlog!("[{}] skipping skill {uri}: {why}", self.name);
+                }
+                Some(kept)
+            }
+            Err(e) => {
+                hlog!("[{}] couldn't list its skills: {}", self.name, e.message);
+                Some(Vec::new())
+            }
+        }
     }
 
     /// Send the hub's own request and wait for the answer.
@@ -452,11 +513,22 @@ impl Server {
         params: Value,
         timeout: Duration,
     ) -> Result<Value, String> {
+        self.request_raw(generation, method, params, timeout)
+            .map_err(|e| e.message)
+    }
+
+    fn request_raw(
+        &self,
+        generation: u64,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, RpcError> {
         let (tx, rx) = mpsc::channel();
         let id = {
             let mut st = self.lock();
             if st.live != Some(generation) {
-                return Err(format!("{} isn't running", self.name));
+                return Err(RpcError::internal(format!("{} isn't running", self.name)));
             }
             let id = st.next_id;
             st.next_id += 1;
@@ -465,18 +537,61 @@ impl Server {
         };
         if let Err(e) = self.send(generation, &jsonrpc::request(&json!(id), method, params)) {
             self.lock().pending.remove(&id);
-            return Err(e);
+            return Err(RpcError::internal(e));
         }
         match rx.recv_timeout(timeout) {
             Ok(r) => r,
             Err(_) => {
                 self.lock().pending.remove(&id);
-                Err(format!(
-                    "no answer to {method} within {} s",
+                Err(RpcError::internal(format!(
+                    "{} didn't answer {method} within {} s",
+                    self.name,
                     timeout.as_secs()
-                ))
+                )))
             }
         }
+    }
+
+    /// Start the server if needed and run one request for a session (a
+    /// skill file or directory read). Counts as use for the idle timer.
+    pub fn request_for(
+        self: &Arc<Self>,
+        session: u64,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, RpcError> {
+        let generation = self.ready_generation(session)?;
+        let r = self.request_raw(generation, method, params, READ_TIMEOUT);
+        self.lock().last_used = Instant::now();
+        r
+    }
+
+    /// Every page of a list, for a session (a directory read).
+    pub fn pages_for(
+        self: &Arc<Self>,
+        session: u64,
+        method: &str,
+        key: &str,
+        params: Value,
+    ) -> Result<Vec<Value>, RpcError> {
+        let generation = self.ready_generation(session)?;
+        let r = self.pages(generation, method, key, &params, READ_TIMEOUT);
+        self.lock().last_used = Instant::now();
+        r
+    }
+
+    fn ready_generation(self: &Arc<Self>, session: u64) -> Result<u64, RpcError> {
+        for _ in 0..3 {
+            self.ensure_running().map_err(RpcError::internal)?;
+            let mut st = self.lock();
+            if let (Phase::Running, Some(generation)) = (st.phase, st.live) {
+                st.last_used = Instant::now();
+                st.last_call = Some(log::now_secs());
+                st.users.insert(session);
+                return Ok(generation);
+            }
+        }
+        Err(RpcError::internal(format!("{} keeps stopping; try again", self.name)))
     }
 
     /// Write one message to the child's stdin.
@@ -677,13 +792,19 @@ impl Server {
                     }
                     Some(Pending::Internal(tx)) => {
                         let r = match (msg.get("result"), msg.get("error")) {
-                            (_, Some(err)) => Err(err
-                                .get("message")
-                                .and_then(Value::as_str)
-                                .unwrap_or("error")
-                                .to_string()),
+                            (_, Some(err)) => Err(RpcError {
+                                code: err
+                                    .get("code")
+                                    .and_then(Value::as_i64)
+                                    .unwrap_or(jsonrpc::INTERNAL_ERROR),
+                                message: err
+                                    .get("message")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("error")
+                                    .to_string(),
+                            }),
                             (Some(r), None) => Ok(r.clone()),
-                            (None, None) => Err("empty reply".into()),
+                            (None, None) => Err(RpcError::internal("empty reply")),
                         };
                         let _ = tx.send(r);
                     }
@@ -707,6 +828,7 @@ impl Server {
                     }
                 }
                 "notifications/tools/list_changed" => self.refresh_tools(generation),
+                "notifications/skills/list_changed" => self.refresh_skills(generation),
                 "notifications/message" => {
                     let p = msg.get("params").cloned().unwrap_or(Value::Null);
                     let level = p.get("level").and_then(Value::as_str).unwrap_or("info");
@@ -804,6 +926,33 @@ impl Server {
         });
     }
 
+    /// The child said its skills changed: list them again, update the
+    /// cache, and tell the sessions.
+    fn refresh_skills(self: &Arc<Self>, generation: u64) {
+        let server = self.clone();
+        thread::spawn(move || {
+            let caps = match server.info() {
+                Some(e) => e.capabilities,
+                None => return,
+            };
+            let Some(skills) = server.list_skills(generation, &json!({"capabilities": caps})) else {
+                return;
+            };
+            let mut info = server.info.lock().unwrap();
+            let Some(entry) = info.as_mut() else { return };
+            entry.skills = Some(skills);
+            entry.saved_at = log::now_secs();
+            if let Err(e) = cache::save(&server.cache_dir, &server.name, entry) {
+                hlog!("[{}] {e}", server.name);
+            }
+            drop(info);
+            hlog!("[{}] skills changed", server.name);
+            if let Some(hub) = server.hub() {
+                hub.rebuild_catalog();
+            }
+        });
+    }
+
     /// Count a crash and decide what's next: a restart after a delay, or
     /// none (Failed).
     fn record_crash(st: &mut State, why: &str) -> Option<Duration> {
@@ -852,7 +1001,7 @@ impl Server {
                     }
                 }
                 Pending::Internal(tx) => {
-                    let _ = tx.send(Err(message.to_string()));
+                    let _ = tx.send(Err(RpcError::internal(message)));
                 }
             }
         }
