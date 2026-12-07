@@ -10,6 +10,11 @@
 //! ]}
 //! ```
 //!
+//! An optional `"skills"` list names folders of skill folders (each with a
+//! `SKILL.md`) that the hub serves as its own skills: strings, or objects
+//! with a `"path"`. `~/` means the home folder; relative paths are relative
+//! to the registry's folder.
+//!
 //! A bare array of entries is accepted too. Only `mode: "shared"` (one
 //! process for every session) runs in this version; entries with another
 //! mode are parsed and skipped, with the reason logged.
@@ -169,6 +174,55 @@ pub struct Registry {
     /// Shared-mode entries, enabled or not, in file order.
     pub servers: Vec<ServerSpec>,
     pub skipped: Vec<Skipped>,
+    /// Skill folders as written (see `resolve_skill_dir`).
+    pub skill_dirs: Vec<String>,
+}
+
+/// Where a `skills` entry points: `~/` expands to the home folder, and a
+/// relative path is taken from `base` (the registry's folder).
+pub fn resolve_skill_dir(entry: &str, base: &Path) -> std::path::PathBuf {
+    if entry == "~" {
+        return crate::paths::user_home();
+    }
+    if let Some(rest) = entry.strip_prefix("~/") {
+        return crate::paths::user_home().join(rest);
+    }
+    let p = Path::new(entry);
+    if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        base.join(p)
+    }
+}
+
+fn skill_dirs(doc: &Value, skipped: &mut Vec<Skipped>) -> Vec<String> {
+    let Some(list) = doc.get("skills") else {
+        return Vec::new();
+    };
+    let Some(list) = list.as_array() else {
+        skipped.push(Skipped {
+            name: "skills".into(),
+            reason: "\"skills\" must be a list of folders".into(),
+        });
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in list {
+        let path = item
+            .as_str()
+            .or_else(|| item.get("path").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|p| !p.is_empty());
+        match path {
+            Some(p) if !out.iter().any(|o: &String| o == p) => out.push(p.to_string()),
+            Some(_) => {}
+            None => skipped.push(Skipped {
+                name: "skills".into(),
+                reason: format!("{item} is not a folder path"),
+            }),
+        }
+    }
+    out
 }
 
 /// The entries of a registry document (`{"servers": [...]}` or `[...]`).
@@ -190,6 +244,9 @@ pub fn parse(text: &str) -> Result<Registry, String> {
     }
     let doc: Value = serde_json::from_str(text).map_err(|e| format!("invalid JSON: {e}"))?;
     let mut reg = Registry::default();
+    if doc.is_object() {
+        reg.skill_dirs = skill_dirs(&doc, &mut reg.skipped);
+    }
     let mut seen = HashSet::new();
     for (i, entry) in entries(&doc)?.iter().enumerate() {
         let label = entry
@@ -339,6 +396,18 @@ mod tests {
         let back = ServerSpec::from_value(&spec.to_value()).unwrap();
         assert_eq!(&back, spec);
         assert_eq!(spec.command_line(), "'a b' 'it'\\''s'");
+    }
+
+    #[test]
+    fn reads_skill_folders() {
+        let reg = parse(r#"{"servers": [], "skills": ["~/skills", {"path": "rel"}, "~/skills", 3]}"#).unwrap();
+        assert_eq!(reg.skill_dirs, ["~/skills", "rel"]);
+        assert_eq!(reg.skipped.len(), 1);
+        let base = Path::new("/base");
+        assert_eq!(resolve_skill_dir("rel", base), Path::new("/base/rel"));
+        assert_eq!(resolve_skill_dir("/abs", base), Path::new("/abs"));
+        assert!(resolve_skill_dir("~/s", base).ends_with("s"));
+        assert!(parse("[]").unwrap().skill_dirs.is_empty());
     }
 
     #[test]
