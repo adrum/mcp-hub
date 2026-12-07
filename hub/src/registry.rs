@@ -250,11 +250,11 @@ pub fn load(path: &Path) -> Result<Registry, String> {
 /// Write a registry document atomically, readable only by the user (it
 /// can hold API keys in `env`).
 pub fn write_doc(path: &Path, doc: &Value) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        if !dir.exists() {
-            fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
-            let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
-        }
+    if let Some(dir) = path.parent()
+        && !dir.exists()
+    {
+        fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
     }
     let tmp = path.with_extension(format!("json.tmp{}", std::process::id()));
     let text = serde_json::to_string_pretty(doc).map_err(|e| e.to_string())? + "\n";
