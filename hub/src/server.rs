@@ -229,7 +229,7 @@ impl Server {
         let fp = cache::fingerprint(&spec, &l.cwd, &l.path_env);
         *self.spec.lock().unwrap() = spec;
         let mut info = self.info.lock().unwrap();
-        if info.as_ref().is_some_and(|e| e.fingerprint != fp) {
+        if info.as_ref().map(|e| &e.fingerprint) != Some(&fp) {
             *info = cache::load_valid(&self.cache_dir, &self.name, &fp);
         }
         drop(info);
