@@ -123,6 +123,9 @@ impl Env {
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
         self.envs(&mut cmd);
+        // If a shim ever has to start a hub of its own (it shouldn't here),
+        // that hub leaves soon instead of lingering.
+        cmd.env("MCP_HUB_IDLE_EXIT", "5");
         let mut child = cmd.spawn().expect("start shim");
         let stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
@@ -570,6 +573,8 @@ fn daemon_exit_stops_servers() {
     s.initialize();
     assert_eq!(text(&s.call("alpha_echo", json!({"text": "x"}))), "x");
     let pid = env.spawns("alpha")[0];
+    // Close the session first: a connected shim would start a new hub.
+    drop(s);
     env.stop_daemon();
     wait_for(|| !mcp_hub::sys::pid_alive(pid), "the server to exit with the daemon");
     assert!(!env.socket_dir().join("hub.sock").exists());
