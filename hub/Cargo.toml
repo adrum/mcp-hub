@@ -1,0 +1,26 @@
+[package]
+name = "mcp-hub"
+description = "One shared MCP server per user: a hub daemon that runs each real MCP server once and serves all agent sessions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "mcp_hub"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mcp-hub"
+path = "src/main.rs"
+
+# A scripted stdio MCP server the integration tests register with the hub.
+[[bin]]
+name = "mcp-hub-fake-server"
+path = "tests/support/fake_server.rs"
+test = false
+doc = false
+
+[dependencies]
+serde_json.workspace = true
+tungstenite.workspace = true
