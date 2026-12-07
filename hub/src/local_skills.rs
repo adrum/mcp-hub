@@ -323,7 +323,7 @@ mod tests {
         fs::create_dir_all(&mismatch).unwrap();
         fs::write(mismatch.join("SKILL.md"), "---\nname: other\ndescription: d\n---\n").unwrap();
 
-        let found = scan(&[skills_dir.clone()]);
+        let found = scan(std::slice::from_ref(&skills_dir));
         assert_eq!(found.skills.keys().collect::<Vec<_>>(), ["notes"]);
         let notes = found.get("notes").unwrap();
         let paths: Vec<&str> = notes.files.iter().map(|f| f.path.as_str()).collect();
@@ -341,7 +341,7 @@ mod tests {
         let kids = found.children("notes", "refs");
         assert_eq!(kids.len(), 2);
 
-        let before = signature(&[skills_dir.clone()]);
+        let before = signature(std::slice::from_ref(&skills_dir));
         fs::write(found.get("notes").unwrap().dir.join("refs/c.md"), "C").unwrap();
         assert_ne!(before, signature(&[skills_dir]));
         let _ = fs::remove_dir_all(&root);

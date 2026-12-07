@@ -373,7 +373,7 @@ impl Hub {
     pub fn tick(self: &Arc<Self>) {
         self.reload_registry();
         let n = self.ticks.fetch_add(1, Ordering::SeqCst);
-        if n % SKILL_SCAN_TICKS == 0 && self.rescan_skills() {
+        if n.is_multiple_of(SKILL_SCAN_TICKS) && self.rescan_skills() {
             self.rebuild_catalog();
         }
         for s in self.servers() {
