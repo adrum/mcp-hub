@@ -1,8 +1,9 @@
-//! The tool cache: each server's `tools/list` result, serverInfo and
-//! instructions, saved to `$MCP_HUB_HOME/cache/<name>.json` so the hub can
-//! answer `tools/list` without starting anything. An entry is valid only
-//! while its fingerprint (command, args, env, cwd, and the resolved
-//! binary's path and mtime) still matches the registry entry.
+//! The tool cache: each server's `tools/list` result, serverInfo,
+//! instructions and (when it offers the skills extension) `skills/list`,
+//! saved to `$MCP_HUB_HOME/cache/<name>.json` so the hub can answer
+//! `tools/list` and `skills/list` without starting anything. An entry is
+//! valid only while its fingerprint (command, args, env, cwd, and the
+//! resolved binary's path and mtime) still matches the registry entry.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -13,6 +14,10 @@ use serde_json::{Value, json};
 
 use crate::names::fnv64;
 use crate::registry::ServerSpec;
+use crate::skills;
+
+/// Bumped when the entry format changes; older entries are refetched.
+pub const CACHE_VERSION: u64 = 2;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
@@ -22,12 +27,20 @@ pub struct Entry {
     pub capabilities: Value,
     pub instructions: Option<String>,
     pub tools: Vec<Value>,
+    /// The server's skill entries (as kept, in its own URIs) when it
+    /// declares the skills extension; None when it doesn't.
+    pub skills: Option<Vec<Value>>,
     pub saved_at: u64,
 }
 
 impl Entry {
     /// An entry from a server's `initialize` result and its tools.
-    pub fn from_initialize(fingerprint: String, init: &Value, tools: Vec<Value>) -> Entry {
+    pub fn from_initialize(
+        fingerprint: String,
+        init: &Value,
+        tools: Vec<Value>,
+        skills: Option<Vec<Value>>,
+    ) -> Entry {
         Entry {
             fingerprint,
             protocol_version: init
@@ -43,12 +56,24 @@ impl Entry {
                 .filter(|s| !s.is_empty())
                 .map(str::to_string),
             tools,
+            skills,
             saved_at: crate::log::now_secs(),
         }
     }
 
+    /// True when the server declared the skills extension.
+    pub fn offers_skills(&self) -> bool {
+        skills::extension(&self.capabilities).is_some()
+    }
+
+    /// True when the server answers `resources/directory/read`.
+    pub fn directory_read(&self) -> bool {
+        skills::directory_read(&self.capabilities)
+    }
+
     pub fn to_value(&self) -> Value {
         json!({
+            "cacheVersion": CACHE_VERSION,
             "fingerprint": self.fingerprint,
             "savedAt": self.saved_at,
             "protocolVersion": self.protocol_version,
@@ -56,10 +81,14 @@ impl Entry {
             "capabilities": self.capabilities,
             "instructions": self.instructions,
             "tools": self.tools,
+            "skills": self.skills,
         })
     }
 
     pub fn from_value(v: &Value) -> Option<Entry> {
+        if v.get("cacheVersion").and_then(Value::as_u64) != Some(CACHE_VERSION) {
+            return None;
+        }
         Some(Entry {
             fingerprint: v.get("fingerprint")?.as_str()?.to_string(),
             protocol_version: v
@@ -73,6 +102,7 @@ impl Entry {
                 .and_then(Value::as_str)
                 .map(str::to_string),
             tools: v.get("tools")?.as_array()?.clone(),
+            skills: v.get("skills").and_then(Value::as_array).cloned(),
             saved_at: v.get("savedAt").and_then(Value::as_u64).unwrap_or(0),
         })
     }
@@ -219,7 +249,12 @@ mod tests {
     fn saves_and_loads() {
         let dir = std::env::temp_dir().join(format!("mcp-hub-cache-test-{}", std::process::id()));
         let init = json!({"protocolVersion": "2025-06-18", "serverInfo": {"name": "x"}, "instructions": " hi "});
-        let entry = Entry::from_initialize("abc".into(), &init, vec![json!({"name": "t"})]);
+        let entry = Entry::from_initialize(
+            "abc".into(),
+            &init,
+            vec![json!({"name": "t"})],
+            Some(vec![json!({"uri": "skill://s/SKILL.md"})]),
+        );
         assert_eq!(entry.instructions.as_deref(), Some("hi"));
         save(&dir, "a/b", &entry).unwrap();
         assert!(file(&dir, "a/b").ends_with("a_b.json"));
