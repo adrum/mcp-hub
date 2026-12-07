@@ -18,6 +18,17 @@ mcp-hub servers / status ──────────┘                      
 - **Tool cache**: each server's `tools/list`, serverInfo and instructions are saved to `cache/<name>.json`, keyed by a fingerprint of command, args, env, cwd and the binary's path and mtime. `tools/list` is answered from the cache without starting anything. A server starts on its first `tools/call`, or when it has no valid cache entry. The cache is refreshed whenever a server sends `notifications/tools/list_changed`.
 - **Aggregation**: tools are exposed as `<server>_<tool>`, sanitized to `^[a-zA-Z0-9_-]{1,64}$`. Names that are too long, or that collide, get a hashed suffix assigned in a fixed order. Call ids are rewritten per server, so concurrent calls from many sessions never collide. Progress notifications go back to the session that asked, and cancellations are forwarded under the rewritten id. If a server sends a request (sampling, elicitation, roots), it goes to the session whose call is running on that server. If more or fewer than one session has a call there, the server gets an error. Server instructions are merged into the hub's `initialize` result, one section per server. Registry edits and tool changes send `notifications/tools/list_changed` to every session.
 
+## Skills (SEP-2640)
+
+The hub serves Skills over MCP the way Reusser's ai-hub gateway does. It answers `skills/list`, `skills/get`, `resources/read` and `resources/directory/read` with the same results, cursors, cache hints and error codes. Its `initialize` declares the `io.modelcontextprotocol/skills` extension, with `directoryRead`, only when there's a skill source.
+
+- **Servers' skills**: when a registered server declares the extension, its `skills/list` is cached with its tools, so listing doesn't start it. A server's skills move under its own authority: `skill://acme-docs/SKILL.md` on server `acme` is served as `skill://acme.connector/acme-docs/SKILL.md`, and other schemes ride as a `~scheme` segment. Only the prefix changes, so relative links, names and digests still hold. Reads start the server lazily and pass its bytes through. `notifications/skills/list_changed` from the server refreshes the list.
+- **Local skill folders**: a `"skills"` list in `servers.json` names folders of skill folders, each with a `SKILL.md` whose frontmatter `name` matches its folder. They're served as `skill://{name}/...` with `sha256:<hex>` digests. Only files inside the skill's folder are served; symlinks that resolve elsewhere and hidden files are skipped. The daemon rescans when the folders change.
+
+```json
+{"servers": [...], "skills": ["~/skills"]}
+```
+
 ## Build and test
 
 ```sh
@@ -72,6 +83,6 @@ Future work:
 
 - Menu bar GUI (`gui/` crate) to edit the registry and watch servers.
 - `per-session` and `per-project` modes, and per-project tool filtering using the session context the shim already sends.
-- Resources and prompts. Only the tools capability is advertised now; `resources/list` and `prompts/list` answer empty.
+- Resources and prompts beyond skills. `resources/list` and `prompts/list` answer empty.
 - Roots: servers are initialized without the roots capability, because a shared server has no single project.
 - http/sse servers through the hub. These stay in Claude Code for now.
