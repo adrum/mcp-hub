@@ -1,7 +1,8 @@
 //! The hub (`mcp-hub daemon`): one Unix socket that shims open MCP sessions
 //! on (`/v1/mcp`) and that the CLI (and later the menu bar app) queries
 //! (`/v1/control`); it also answers plain HTTP `GET /v1/info` for debugging.
-//! It owns the registry's servers and the catalog of their tools.
+//! It owns the registry's servers, the local skill folders, and the catalog
+//! of their tools and skills.
 //!
 //! The socket handling (private directory, one hub per socket, idle exit,
 //! HTTP upgrade routing, pings) comes from Porthole's hub.
@@ -11,7 +12,7 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
@@ -22,6 +23,7 @@ use serde_json::{Value, json};
 use tungstenite::WebSocket;
 
 use crate::catalog::Catalog;
+use crate::local_skills::{self, LocalSkills};
 use crate::paths::Paths;
 use crate::registry::{self, Registry, Skipped};
 use crate::server::Server;
@@ -35,6 +37,8 @@ pub const CONTROL_PATH: &str = "/v1/control";
 const PING_EVERY: Duration = Duration::from_secs(10);
 /// How often the daemon checks the registry, idle servers and signals.
 const TICK: Duration = Duration::from_millis(250);
+/// Skill folders are checked every this many ticks (once a second).
+const SKILL_SCAN_TICKS: u64 = 4;
 
 pub fn version() -> String {
     format!("mcp-hub {}", crate::VERSION)
@@ -82,6 +86,12 @@ pub struct Hub {
     catalog_changed: Condvar,
     last_activity: Mutex<Instant>,
     started_at: u64,
+    /// Skill folders from the registry, resolved.
+    skill_dirs: Mutex<Vec<PathBuf>>,
+    local_skills: Mutex<Arc<LocalSkills>>,
+    /// The skill folders' signature at the last scan.
+    skills_signature: Mutex<Option<u64>>,
+    ticks: AtomicU64,
 }
 
 impl Hub {
@@ -97,6 +107,10 @@ impl Hub {
             catalog_changed: Condvar::new(),
             last_activity: Mutex::new(Instant::now()),
             started_at: log::now_secs(),
+            skill_dirs: Mutex::new(Vec::new()),
+            local_skills: Mutex::new(Arc::new(LocalSkills::default())),
+            skills_signature: Mutex::new(None),
+            ticks: AtomicU64::new(0),
         })
     }
 
@@ -207,6 +221,27 @@ impl Hub {
             }
         }
         *self.skipped.lock().unwrap() = reg.skipped;
+        let base = self
+            .paths
+            .registry()
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        let dirs: Vec<PathBuf> = reg
+            .skill_dirs
+            .iter()
+            .map(|d| registry::resolve_skill_dir(d, &base))
+            .collect();
+        let dirs_changed = {
+            let mut current = self.skill_dirs.lock().unwrap();
+            let changed = *current != dirs;
+            *current = dirs;
+            changed
+        };
+        if dirs_changed {
+            *self.skills_signature.lock().unwrap() = None;
+        }
+        self.rescan_skills();
         for s in removed {
             hlog!("[{}] removed from the registry", s.name);
             s.stop("removed from the registry", false);
@@ -230,6 +265,38 @@ impl Hub {
         self.catalog.lock().unwrap().clone()
     }
 
+    pub fn local_skills(&self) -> Arc<LocalSkills> {
+        self.local_skills.lock().unwrap().clone()
+    }
+
+    /// Re-read the skill folders when they changed (or were never read).
+    /// True when the skills found changed.
+    fn rescan_skills(&self) -> bool {
+        let dirs = self.skill_dirs.lock().unwrap().clone();
+        let signature = local_skills::signature(&dirs);
+        {
+            let mut last = self.skills_signature.lock().unwrap();
+            if *last == Some(signature) {
+                return false;
+            }
+            *last = Some(signature);
+        }
+        let found = local_skills::scan(&dirs);
+        let mut current = self.local_skills.lock().unwrap();
+        if **current == found {
+            return false;
+        }
+        if !dirs.is_empty() {
+            hlog!(
+                "mcp-hub: {} local skill(s): {}",
+                found.skills.len(),
+                found.skills.keys().cloned().collect::<Vec<_>>().join(", ")
+            );
+        }
+        *current = Arc::new(found);
+        true
+    }
+
     pub fn route(&self, exposed: &str) -> Option<(String, String)> {
         self.catalog().route(exposed).cloned()
     }
@@ -243,18 +310,27 @@ impl Hub {
             .filter(|s| s.enabled())
             .filter_map(|s| s.info().map(|e| (s.name.clone(), e)))
             .collect();
-        let new = Catalog::build(&sources);
-        let changed = {
+        let local = self.local_skills().entries();
+        let new = Catalog::build(&sources, &local);
+        let (tools_changed, skills_changed) = {
             let mut cat = self.catalog.lock().unwrap();
-            let changed = cat.tools != new.tools;
+            let changed = (cat.tools != new.tools, cat.skills != new.skills);
             *cat = Arc::new(new);
             changed
         };
         self.catalog_changed.notify_all();
-        if changed {
+        if tools_changed {
             let msg = jsonrpc::notification("notifications/tools/list_changed", json!({}));
             for s in self.sessions() {
                 if s.is_initialized() {
+                    s.send(&msg);
+                }
+            }
+        }
+        if skills_changed {
+            let msg = jsonrpc::notification("notifications/skills/list_changed", json!({}));
+            for s in self.sessions() {
+                if s.is_initialized() && s.offered_skills() {
                     s.send(&msg);
                 }
             }
@@ -296,6 +372,10 @@ impl Hub {
     /// One pass of housekeeping: registry changes and idle servers.
     pub fn tick(self: &Arc<Self>) {
         self.reload_registry();
+        let n = self.ticks.fetch_add(1, Ordering::SeqCst);
+        if n % SKILL_SCAN_TICKS == 0 && self.rescan_skills() {
+            self.rebuild_catalog();
+        }
         for s in self.servers() {
             s.idle_check();
         }
@@ -333,6 +413,7 @@ impl Hub {
             "servers": servers.len(),
             "running": servers.iter().filter(|s| s.pid().is_some()).count(),
             "tools": self.catalog().tools.len(),
+            "skills": self.catalog().skills.len(),
         })
     }
 
