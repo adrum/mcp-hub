@@ -37,28 +37,31 @@ fn circle(cx: f64, cy: f64, r: f64) -> String {
 
 /// The drawing, in PDF operators on an 18 × 18 point page (origin bottom left).
 fn content(state: State) -> String {
-    let c = SIZE / 2.0;
     let (hub_r, node_r, reach) = (2.5, 1.9, 6.4);
+    // The servers sit at 90°, 210° and 330°: the top one reaches `reach`
+    // above the hub and the bottom ones half that below, so drop the hub a
+    // quarter of `reach` to center the whole mark vertically.
+    let (cx, cy) = (SIZE / 2.0, SIZE / 2.0 - reach / 4.0);
     let nodes: Vec<(f64, f64)> = [90.0f64, 210.0, 330.0]
         .iter()
         .map(|deg| {
             let a = deg.to_radians();
-            (c + reach * a.cos(), c + reach * a.sin())
+            (cx + reach * a.cos(), cy + reach * a.sin())
         })
         .collect();
     let mut s = String::from("0 0 0 rg 0 0 0 RG 1 J 1 j 1.4 w ");
     // Spokes, from the hub's edge to each server's.
     for &(x, y) in &nodes {
-        let (dx, dy) = ((x - c) / reach, (y - c) / reach);
+        let (dx, dy) = ((x - cx) / reach, (y - cy) / reach);
         s.push_str(&format!(
             "{:.3} {:.3} m {:.3} {:.3} l S ",
-            c + dx * (hub_r + 0.6),
-            c + dy * (hub_r + 0.6),
+            cx + dx * (hub_r + 0.6),
+            cy + dy * (hub_r + 0.6),
             x - dx * (node_r + 0.6),
             y - dy * (node_r + 0.6),
         ));
     }
-    let hub = circle(c, c, hub_r);
+    let hub = circle(cx, cy, hub_r);
     let servers: String = nodes.iter().map(|&(x, y)| circle(x, y, node_r)).collect();
     match state {
         State::Off => s.push_str(&format!("1.3 w {hub}S {servers}S ")),
