@@ -1,0 +1,250 @@
+package daemon
+
+import (
+	"fmt"
+	"slices"
+	"sync"
+	"sync/atomic"
+
+	"github.com/austindrummond/mcp-hub/protocol"
+)
+
+// One agent session on the hub (one mcp connection from a shim). The hub
+// presents itself as a single MCP server with every server's tools;
+// tools/call is routed to the server that owns the tool.
+//
+// initialize, ping and tools/list are answered on the session's reader;
+// each tools/call runs on its own goroutine, so one slow call (or a server
+// that's starting) doesn't hold up the others.
+
+// SupportedVersions are the MCP versions the hub speaks to agents, newest
+// first.
+var SupportedVersions = []string{"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"}
+
+// ContextMethod is the notification a shim sends: where its agent runs.
+const ContextMethod = "mcp-hub/context"
+
+type upstream struct {
+	server  *Server
+	gen     uint64
+	childID any
+}
+
+// Session is one connected agent.
+type Session struct {
+	ID          int64
+	ConnectedAt int64
+	out         *protocol.Conn
+
+	mu          sync.Mutex
+	context     map[string]any
+	client      map[string]any
+	initialized atomic.Bool
+	skills      atomic.Bool
+	upstream    map[string]upstream
+	nextUp      atomic.Int64
+}
+
+func (s *Session) send(m any) { s.out.Write(m) }
+
+func (s *Session) setContext(ctx map[string]any) {
+	s.mu.Lock()
+	s.context = ctx
+	s.mu.Unlock()
+}
+
+func (s *Session) info() protocol.SessionInfo {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := protocol.SessionInfo{ID: s.ID, ConnectedAt: s.ConnectedAt}
+	i.Cwd, _ = s.context["cwd"].(string)
+	if n, ok := asInt64(s.context["pid"]); ok {
+		i.PID = int(n)
+	}
+	if n, ok := asInt64(s.context["ppid"]); ok {
+		i.PPID = int(n)
+	}
+	i.Client, _ = s.client["name"].(string)
+	return i
+}
+
+// forwardRequest passes a request from a child (sampling, elicitation,
+// roots) to this session under an id of the hub's.
+func (s *Session) forwardRequest(server *Server, gen uint64, childID any, msg map[string]any) {
+	key := fmt.Sprintf("mcp-hub-%s-%d", server.Name, s.nextUp.Add(1))
+	s.mu.Lock()
+	s.upstream[key] = upstream{server, gen, childID}
+	s.mu.Unlock()
+	out := map[string]any{}
+	for k, v := range msg {
+		out[k] = v
+	}
+	out["id"] = key
+	s.send(out)
+}
+
+// cancelUpstream: the child cancelled a request it sent here.
+func (s *Session) cancelUpstream(server string, gen uint64, childID any) {
+	want := protocol.IDKey(childID)
+	s.mu.Lock()
+	found := ""
+	for k, u := range s.upstream {
+		if u.server.Name == server && u.gen == gen && protocol.IDKey(u.childID) == want {
+			found = k
+			break
+		}
+	}
+	if found != "" {
+		delete(s.upstream, found)
+	}
+	s.mu.Unlock()
+	if found != "" {
+		s.send(protocol.Notification("notifications/cancelled", map[string]any{"requestId": found}))
+	}
+}
+
+// close answers the children's requests the session held.
+func (s *Session) close() {
+	s.mu.Lock()
+	ups := s.upstream
+	s.upstream = map[string]upstream{}
+	s.mu.Unlock()
+	for _, u := range ups {
+		u.server.answer(u.gen, protocol.Error(u.childID, protocol.InternalError, "the session that was asked disconnected"))
+	}
+}
+
+// initializeResult is the hub's initialize result. The skills extension is
+// declared (with directory reads) only when there's a skill source.
+func initializeResult(params map[string]any, instructions, version string, offerSkills bool) map[string]any {
+	requested, _ := params["protocolVersion"].(string)
+	v := SupportedVersions[0]
+	if slices.Contains(SupportedVersions, requested) {
+		v = requested
+	}
+	caps := map[string]any{"tools": map[string]any{"listChanged": true}}
+	if offerSkills {
+		caps["extensions"] = map[string]any{SkillsExtension: map[string]any{"directoryRead": true}}
+	}
+	return map[string]any{
+		"protocolVersion": v,
+		"capabilities":    caps,
+		"serverInfo":      map[string]any{"name": "mcp-hub", "version": version},
+		"instructions":    instructions,
+	}
+}
+
+// handle serves one message from a session.
+func (h *Hub) handle(s *Session, msg map[string]any) {
+	params := protocol.Params(msg)
+	if params == nil {
+		params = map[string]any{}
+	}
+	kind, method, id := protocol.Classify(msg)
+	switch kind {
+	case protocol.KindRequest:
+		switch method {
+		case "initialize":
+			s.mu.Lock()
+			s.client, _ = params["clientInfo"].(map[string]any)
+			s.mu.Unlock()
+			h.waitCatalog(h.opts.PrimeWait)
+			c := h.catalog()
+			s.skills.Store(c.SkillsEnabled)
+			s.send(protocol.Result(id, initializeResult(params, c.Instructions, h.opts.Version, c.SkillsEnabled)))
+			s.initialized.Store(true)
+			h.changedSoon()
+		case "ping", "logging/setLevel":
+			s.send(protocol.Result(id, map[string]any{}))
+		case "tools/list":
+			h.waitCatalog(h.opts.PrimeWait)
+			s.send(protocol.Result(id, map[string]any{"tools": h.catalog().Tools}))
+		case "tools/call":
+			go h.callTool(s, id, params)
+		case "skills/list", "skills/get", "resources/read", "resources/directory/read":
+			go func() {
+				var r map[string]any
+				var err *protocol.RPCError
+				switch method {
+				case "skills/list":
+					r, err = h.skillsList(params)
+				case "skills/get":
+					r, err = h.skillsGet(params)
+				case "resources/read":
+					r, err = h.resourcesRead(s, params)
+				default:
+					r, err = h.directoryRead(s, params)
+				}
+				if err != nil {
+					s.send(protocol.Error(id, err.Code, err.Message))
+				} else {
+					s.send(protocol.Result(id, r))
+				}
+			}()
+		case "resources/list":
+			s.send(protocol.Result(id, map[string]any{"resources": []any{}}))
+		case "resources/templates/list":
+			s.send(protocol.Result(id, map[string]any{"resourceTemplates": []any{}}))
+		case "prompts/list":
+			s.send(protocol.Result(id, map[string]any{"prompts": []any{}}))
+		default:
+			s.send(protocol.Error(id, protocol.MethodNotFound, "method not found: "+method))
+		}
+	case protocol.KindNotification:
+		switch method {
+		case ContextMethod:
+			s.setContext(params)
+			h.changedSoon()
+		case "notifications/cancelled":
+			if rid, ok := params["requestId"]; ok {
+				h.cancel(s.ID, rid, params["reason"])
+			}
+		case "notifications/initialized":
+			s.initialized.Store(true)
+		}
+	case protocol.KindResponse:
+		key, _ := id.(string)
+		s.mu.Lock()
+		u, ok := s.upstream[key]
+		delete(s.upstream, key)
+		s.mu.Unlock()
+		if ok {
+			reply := map[string]any{}
+			for k, v := range msg {
+				reply[k] = v
+			}
+			reply["id"] = u.childID
+			u.server.answer(u.gen, reply)
+		}
+	default:
+		if id, ok := msg["id"]; ok {
+			s.send(protocol.Error(id, protocol.InvalidRequest, "invalid request"))
+		}
+	}
+}
+
+func (h *Hub) callTool(s *Session, id any, params map[string]any) {
+	name, _ := params["name"].(string)
+	if name == "" {
+		s.send(protocol.Error(id, protocol.InvalidParams, "tools/call needs a tool name"))
+		return
+	}
+	route, ok := h.catalog().Routes[name]
+	if !ok {
+		// A server may still be reporting its tools.
+		h.waitCatalog(h.opts.PrimeWait)
+		route, ok = h.catalog().Routes[name]
+	}
+	if !ok {
+		s.send(protocol.Error(id, protocol.InvalidParams, fmt.Sprintf("unknown tool %q; list the tools again", name)))
+		return
+	}
+	server := h.server(route.server)
+	if server == nil {
+		s.send(protocol.ToolError(id, route.server+" was removed from mcp-hub"))
+		return
+	}
+	if err := server.call(s, id, route.tool, params); err != nil {
+		s.send(protocol.ToolError(id, err.Error()))
+	}
+}
