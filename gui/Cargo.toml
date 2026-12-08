@@ -1,0 +1,22 @@
+[package]
+name = "mcp-hub-gui"
+description = "Menu bar app for mcp-hub: the hub, its servers and skills, and setup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "mcp-hub-gui"
+path = "src/main.rs"
+
+[dependencies]
+mcp-hub = { path = "../hub" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "59e7c017b968fdcfe289b6bdfc6eaffc09388b11" }
+serde_json.workspace = true
+tungstenite.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
+dispatch2 = "0.3"

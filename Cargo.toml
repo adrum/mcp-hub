@@ -1,7 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["hub"]
-# A menu bar app (gui/) will join the workspace in a later milestone.
+members = ["hub", "gui"]
+# The menu bar app pulls in Rune; build it with `-p mcp-hub-gui` or gui/scripts/bundle.sh.
+default-members = ["hub"]
 
 [workspace.package]
 version = "0.1.0"
