@@ -26,6 +26,7 @@ import (
 	"github.com/austindrummond/mcp-hub/config"
 	"github.com/austindrummond/mcp-hub/daemon"
 	"github.com/austindrummond/mcp-hub/protocol"
+	"github.com/austindrummond/mcp-hub/skills"
 )
 
 // Options configure the command for the app that mounts it.
@@ -49,6 +50,9 @@ type Options struct {
 	LaunchAgentLabel string
 	// ServerName is what agents call the hub ("mcp-hub").
 	ServerName string
+	// SkillsHome is where installed skills live (default: the npx skills
+	// layout, ~/.agents/skills linked from ~/.claude/skills).
+	SkillsHome func() skills.Home
 }
 
 func (o *Options) defaults() {
@@ -71,7 +75,12 @@ func (o *Options) defaults() {
 	if o.ServerName == "" {
 		o.ServerName = "mcp-hub"
 	}
+	if o.SkillsHome == nil {
+		o.SkillsHome = skills.DefaultHome
+	}
 }
+
+func (a *app) skillsHome() skills.Home { return a.SkillsHome() }
 
 func executable() string {
 	exe, err := os.Executable()
@@ -123,6 +132,10 @@ func NewCommand(o Options) *cobra.Command {
 func Main(o Options) {
 	cmd := NewCommand(o)
 	if err := cmd.Execute(); err != nil {
+		var shown *shownError
+		if errors.As(err, &shown) {
+			os.Exit(1)
+		}
 		jsonOut := false
 		for _, arg := range os.Args[1:] {
 			if arg == "--json" {
@@ -136,6 +149,30 @@ func Main(o Options) {
 		}
 		os.Exit(1)
 	}
+}
+
+// shownError is an error the command already printed (with its results).
+type shownError struct{ msg string }
+
+func (e *shownError) Error() string { return e.msg }
+
+// failWith prints a partial result with the error (one JSON object with
+// --json) and returns an error Main won't print again.
+func (a *app) failWith(msg string, result any, human func(w io.Writer)) error {
+	if a.json {
+		b, _ := json.Marshal(result)
+		var m map[string]any
+		json.Unmarshal(b, &m)
+		if m == nil {
+			m = map[string]any{}
+		}
+		m["error"] = msg
+		a.print(m, nil)
+	} else {
+		human(a.out)
+		fmt.Fprintf(os.Stderr, "%s: %s\n", a.Use, msg)
+	}
+	return &shownError{msg}
 }
 
 // print shows v as JSON with --json, else runs human.
@@ -219,6 +256,8 @@ func (a *app) daemonOptions(idle, prime time.Duration) daemon.Options {
 		Layout: a.layout(), Version: a.Version, IdleExit: idle, PrimeWait: prime,
 		HubNames: []string{a.ServerName, filepath.Base(a.ShimCommand[0])}, AddCommand: a.ShimCommand, ServerName: a.ServerName,
 	}
+	home := a.skillsHome()
+	o.SkillsHome = &home
 	if a.LaunchAgentLabel != "" {
 		o.LaunchAgent = func() string {
 			if a.launchAgentInstalled() {

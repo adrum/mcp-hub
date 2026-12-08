@@ -23,6 +23,7 @@ import (
 	"github.com/austindrummond/mcp-hub/config"
 	"github.com/austindrummond/mcp-hub/internal/proc"
 	"github.com/austindrummond/mcp-hub/protocol"
+	"github.com/austindrummond/mcp-hub/skills"
 )
 
 // tick is how often the daemon checks the config, idle servers and skills.
@@ -47,6 +48,15 @@ type Options struct {
 	ServerName string
 	// LaunchAgent, when set, reports the LaunchAgent's state for status.
 	LaunchAgent func() string
+	// SkillsHome is where installed skills live (default skills.DefaultHome).
+	SkillsHome *skills.Home
+}
+
+func (o Options) skillsHome() skills.Home {
+	if o.SkillsHome != nil {
+		return *o.SkillsHome
+	}
+	return skills.DefaultHome()
 }
 
 // Hub is a running hub.
@@ -660,6 +670,7 @@ func (h *Hub) sessionsReport() protocol.SessionsReport {
 func (h *Hub) skillsReport() protocol.SkillsReport {
 	cfg := h.config()
 	rep := SkillsFromConfig(cfg, h.opts.Layout)
+	rep.Installed = installedSkills(cfg, h.opts.Layout, h.opts.skillsHome())
 	ls := h.localSkills()
 	for _, n := range ls.Order {
 		rep.Skills = append(rep.Skills, localSkillInfo(ls.Skills[n], !cfg.SkillDisabled(n)))
@@ -712,7 +723,7 @@ func localSkillInfo(s *LocalSkill, enabled bool) protocol.SkillInfo {
 // SkillsFromConfig is the skills report without a running hub: the
 // configured folders and the skills in them (servers' skills need the hub).
 func SkillsFromConfig(cfg *config.Config, l config.Layout) protocol.SkillsReport {
-	rep := protocol.SkillsReport{Folders: []protocol.SkillFolder{}, Skills: []protocol.SkillInfo{}}
+	rep := protocol.SkillsReport{Folders: []protocol.SkillFolder{}, Skills: []protocol.SkillInfo{}, Installed: []protocol.InstalledSkill{}}
 	for _, f := range cfg.SkillFolders {
 		dir := config.Expand(f, l.BaseDir())
 		fi, err := os.Stat(dir)
@@ -721,10 +732,32 @@ func SkillsFromConfig(cfg *config.Config, l config.Layout) protocol.SkillsReport
 	return rep
 }
 
+// installedSkills lists the agents' installed skills, marking those the
+// hub serves (its config lists their folder and they aren't turned off).
+func installedSkills(cfg *config.Config, l config.Layout, home skills.Home) []protocol.InstalledSkill {
+	served := false
+	for _, f := range cfg.SkillFolders {
+		if config.Expand(f, l.BaseDir()) == home.Canonical {
+			served = true
+		}
+	}
+	var hubServes func(string) bool
+	if served {
+		hubServes = func(name string) bool { return !cfg.SkillDisabled(name) }
+	}
+	list, err := skills.List(home, hubServes)
+	if err != nil {
+		logf("mcp-hub: %v", err)
+		return []protocol.InstalledSkill{}
+	}
+	return list
+}
+
 // LocalSkillsReport reads the configured folders directly, for when no hub
 // runs.
-func LocalSkillsReport(cfg *config.Config, l config.Layout) protocol.SkillsReport {
+func LocalSkillsReport(cfg *config.Config, l config.Layout, home skills.Home) protocol.SkillsReport {
 	rep := SkillsFromConfig(cfg, l)
+	rep.Installed = installedSkills(cfg, l, home)
 	dirs := make([]string, len(cfg.SkillFolders))
 	for i, d := range cfg.SkillFolders {
 		dirs[i] = config.Expand(d, l.BaseDir())

@@ -59,7 +59,7 @@ func (a *app) snapshot(c *client.Client) protocol.Snapshot {
 	}
 	snap.Servers = daemon.OfflineServers(cfg, l)
 	snap.Status.Servers = len(snap.Servers.Servers)
-	snap.Skills = daemon.LocalSkillsReport(cfg, l)
+	snap.Skills = daemon.LocalSkillsReport(cfg, l, a.skillsHome())
 	snap.Status.Skills = len(snap.Skills.Skills)
 	return snap
 }
@@ -458,9 +458,11 @@ func (a *app) sessionsCmd() *cobra.Command {
 func (a *app) skillsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "skills",
-		Short: "List and manage the skills the hub serves (Skills over MCP)",
-		Long: "The hub serves skills to every agent over MCP: the skills in your skill folders,\n" +
-			"and the skills your servers offer, which it passes through under\n" +
+		Short: "Install Agent Skills and choose what the hub serves",
+		Long: "Install, update and remove Agent Skills the way npx skills does (add, update,\n" +
+			"remove), into ~/.agents/skills linked from ~/.claude/skills.\n\n" +
+			"The hub serves skills to every agent over MCP: the skills in its skill folders\n" +
+			"(installed skills included) and the skills your servers offer, passed through under\n" +
 			"skill://<server>.connector/. Turn any of them off by id: a folder skill's name, or\n" +
 			"<server>/<name> for a server's.",
 		Args: cobra.NoArgs,
@@ -492,7 +494,7 @@ func (a *app) skillsCmd() *cobra.Command {
 				return a.edit(protocol.MethodSkillEnable, map[string]any{"skill": id, "enabled": on}, func(path string) (string, error) { return config.SetSkillEnabled(path, id, on) })
 			}}
 	}
-	cmd.AddCommand(list, folders, toggle(true), toggle(false))
+	cmd.AddCommand(list, a.skillAddCmd(), a.skillUpdateCmd(), a.skillRemoveCmd(), a.skillSetCmd(), folders, toggle(true), toggle(false))
 	return cmd
 }
 
@@ -505,6 +507,8 @@ func (a *app) listSkills() error {
 	}
 	rep := a.snapshot(c).Skills
 	return a.print(rep, func(w io.Writer) {
+		renderInstalled(w, rep.Installed)
+		fmt.Fprintln(w)
 		if c == nil {
 			fmt.Fprintln(w, "hub: not running (servers' skills show when it runs)")
 		}
@@ -519,7 +523,7 @@ func (a *app) listSkills() error {
 			fmt.Fprintf(w, "folder %s (%s)\n", f.Path, note)
 		}
 		if len(rep.Skills) > 0 {
-			fmt.Fprintln(w)
+			fmt.Fprintln(w, "\nServed by the hub:")
 			tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 			fmt.Fprintln(tw, "ID\tSOURCE\tSTATE\tDESCRIPTION")
 			for _, s := range rep.Skills {

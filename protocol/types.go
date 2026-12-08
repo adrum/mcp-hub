@@ -151,6 +151,8 @@ type SkillFolder struct {
 type SkillsReport struct {
 	Folders []SkillFolder `json:"folders"`
 	Skills  []SkillInfo   `json:"skills"`
+	// Installed are the skills in the agents' skill folders.
+	Installed []InstalledSkill `json:"installed"`
 }
 
 // Edited is a config edit's result.
@@ -211,4 +213,47 @@ type AgentsReport struct {
 	// Command is the shim's command line, for any stdio MCP client.
 	Command []string    `json:"command"`
 	Agents  []AgentInfo `json:"agents"`
+}
+
+// InstalledSkill is a skill installed in the agents' skill folders (the
+// layout npx skills uses), as `skills installed` reports it.
+type InstalledSkill struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	// Agents that get it: claude-code (linked from ~/.claude/skills), codex
+	// (~/.agents/skills) and hub (served over MCP to every session).
+	Agents []string `json:"agents"`
+	// Kind: "source" (installed from a source, updatable), "app" (a link to
+	// an app's bundled skill) or "local" (put there by hand).
+	Kind       string `json:"kind"`
+	Source     string `json:"source,omitempty"`
+	SourceType string `json:"sourceType,omitempty"`
+	Commit     string `json:"commit,omitempty"`
+	Path       string `json:"path"`
+	UpdatedAt  string `json:"updatedAt,omitempty"`
+}
+
+// FoundSkill is a skill in a source, before it's installed.
+type FoundSkill struct {
+	Name        string   `json:"name"`
+	Description string   `json:"description,omitempty"`
+	Path        string   `json:"path"`
+	Scripts     []string `json:"scripts,omitempty"`
+	Installed   bool     `json:"installed"`
+}
+
+// SkillResult is what happened to one skill in an add, update or remove.
+type SkillResult struct {
+	Name string `json:"name"`
+	// Status: installed, updated, unchanged, removed or failed.
+	Status string `json:"status"`
+	Error  string `json:"error,omitempty"`
+}
+
+// SkillsAdded is an add's (or a preview's) outcome.
+type SkillsAdded struct {
+	Source  string        `json:"source"`
+	Found   []FoundSkill  `json:"found"`
+	Results []SkillResult `json:"results"`
+	Agents  []string      `json:"agents,omitempty"`
 }

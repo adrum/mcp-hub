@@ -66,6 +66,7 @@ func newEnv(t *testing.T) *env {
 	}
 	e := &env{t: t, root: root}
 	os.MkdirAll(e.home(), 0o700)
+	os.MkdirAll(e.userHome(), 0o700)
 	t.Cleanup(func() {
 		e.stopDaemon()
 		if t.Failed() {
@@ -78,6 +79,7 @@ func newEnv(t *testing.T) *env {
 }
 
 func (e *env) home() string      { return filepath.Join(e.root, "home") }
+func (e *env) userHome() string  { return filepath.Join(e.root, "user") }
 func (e *env) socketDir() string { return filepath.Join(e.root, "sock") }
 func (e *env) socket() string    { return filepath.Join(e.socketDir(), "hub.sock") }
 func (e *env) configFile() string {
@@ -90,11 +92,13 @@ func (e *env) cacheFile(name string) string {
 func (e *env) environ() []string {
 	var out []string
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "MCP_HUB_") {
+		if !strings.HasPrefix(kv, "MCP_HUB_") && !strings.HasPrefix(kv, "HOME=") {
 			out = append(out, kv)
 		}
 	}
 	return append(out,
+		// A private home: skills commands write to ~/.agents and ~/.claude.
+		"HOME="+e.userHome(),
 		"MCP_HUB_HOME="+e.home(),
 		"MCP_HUB_SOCKET_DIR="+e.socketDir(),
 		"MCP_HUB_LOG_DIR="+filepath.Join(e.root, "logs"),
