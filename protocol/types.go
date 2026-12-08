@@ -1,0 +1,214 @@
+package protocol
+
+// The control channel's methods. Each takes an object of params and answers
+// with the type named beside it.
+const (
+	MethodStatus   = "status"   // -> Status
+	MethodServers  = "servers"  // -> ServersReport
+	MethodSessions = "sessions" // -> SessionsReport
+	MethodSkills   = "skills"   // -> SkillsReport
+	MethodReload   = "reload"   // -> {}
+	// MethodSubscribe makes the connection receive NotifyChanged whenever
+	// the hub's state changes (sessions, servers, the catalog, the config).
+	MethodSubscribe = "subscribe" // -> {}
+
+	// Config edits. The daemon applies them to the config file and reloads
+	// it at once; each answers with Edited.
+	MethodServerAdd      = "servers/add"      // {server: ServerConfig}
+	MethodServerUpdate   = "servers/update"   // {name, patch: ServerPatch}
+	MethodServerRemove   = "servers/remove"   // {name}
+	MethodServerEnable   = "servers/enable"   // {name, enabled}
+	MethodServerRestart  = "servers/restart"  // {name}
+	MethodSkillFolderAdd = "skills/folders/add"    // {path}
+	MethodSkillFolderDel = "skills/folders/remove" // {path}
+	MethodSkillEnable    = "skills/enable"         // {skill, enabled}
+	MethodImport         = "import"                // ImportRequest -> ImportPlan
+
+	NotifyChanged = "notifications/hub/changed"
+)
+
+// Status is the hub at a glance.
+type Status struct {
+	Running    bool   `json:"running"`
+	Version    string `json:"version,omitempty"`
+	Protocol   int    `json:"protocol,omitempty"`
+	PID        int    `json:"pid,omitempty"`
+	StartedAt  int64  `json:"startedAt,omitempty"`
+	Socket     string `json:"socket"`
+	Config     string `json:"config"`
+	Log        string `json:"log"`
+	Sessions   int    `json:"sessions"`
+	Servers    int    `json:"servers"`
+	Up         int    `json:"up"`
+	Tools      int    `json:"tools"`
+	Skills     int    `json:"skills"`
+	MemoryKiB  int64  `json:"memoryKiB"`
+	LaunchAgent string `json:"launchAgent,omitempty"`
+}
+
+// ServerConfig is one server as the config file holds it.
+type ServerConfig struct {
+	Name            string            `json:"name"`
+	Command         string            `json:"command"`
+	Args            []string          `json:"args"`
+	Env             map[string]string `json:"env"`
+	Cwd             string            `json:"cwd,omitempty"`
+	Enabled         bool              `json:"enabled"`
+	Mode            string            `json:"mode"`
+	IdleTimeoutSecs int               `json:"idleTimeoutSecs,omitempty"`
+}
+
+// ServerPatch changes some of a server's settings; nil fields stay.
+type ServerPatch struct {
+	Command         *string            `json:"command,omitempty"`
+	Args            *[]string          `json:"args,omitempty"`
+	Env             *map[string]string `json:"env,omitempty"`
+	SetEnv          map[string]string  `json:"setEnv,omitempty"`
+	UnsetEnv        []string           `json:"unsetEnv,omitempty"`
+	Cwd             *string            `json:"cwd,omitempty"`
+	Enabled         *bool              `json:"enabled,omitempty"`
+	IdleTimeoutSecs *int               `json:"idleTimeoutSecs,omitempty"`
+}
+
+// ServerState is one registered server, live.
+type ServerState struct {
+	Name        string `json:"name"`
+	Command     string `json:"command"`
+	Enabled     bool   `json:"enabled"`
+	Mode        string `json:"mode"`
+	// State: disabled, stopped, starting, running, backoff or failed.
+	State       string `json:"state"`
+	PID         int    `json:"pid,omitempty"`
+	BackoffMs   int64  `json:"backoffMs,omitempty"`
+	MemoryKiB   int64  `json:"memoryKiB,omitempty"`
+	Sessions    int    `json:"sessions"`
+	InFlight    int    `json:"inFlight"`
+	LastCall    int64  `json:"lastCall,omitempty"`
+	Restarts    int    `json:"restarts"`
+	LastError   string `json:"lastError,omitempty"`
+	// Tools is nil until the hub has learned the server's tools.
+	Tools       *int   `json:"tools"`
+	Skills      *int   `json:"skills,omitempty"`
+	Cached      bool   `json:"cached"`
+	IdleTimeoutSecs int `json:"idleTimeoutSecs"`
+}
+
+// Skipped is a config entry the hub won't run, and why.
+type Skipped struct {
+	Name   string `json:"name"`
+	Reason string `json:"reason"`
+}
+
+// ServersReport lists every registered server.
+type ServersReport struct {
+	HubRunning bool          `json:"hubRunning"`
+	Servers    []ServerState `json:"servers"`
+	Skipped    []Skipped     `json:"skipped"`
+}
+
+// SessionInfo is one connected agent session.
+type SessionInfo struct {
+	ID          int64  `json:"id"`
+	ConnectedAt int64  `json:"connectedAt"`
+	Cwd         string `json:"cwd,omitempty"`
+	PID         int    `json:"pid,omitempty"`
+	PPID        int    `json:"ppid,omitempty"`
+	Client      string `json:"client,omitempty"`
+}
+
+// SessionsReport lists the connected sessions.
+type SessionsReport struct {
+	Sessions []SessionInfo `json:"sessions"`
+}
+
+// SkillInfo is one skill the hub serves or knows about.
+type SkillInfo struct {
+	// URI as agents see it (skill://name/SKILL.md, or
+	// skill://slug.connector/... for a server's).
+	URI         string `json:"uri"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	// Source: "folder" or "server".
+	Source string `json:"source"`
+	// Folder holds a local skill's folder; Server the server serving it.
+	Folder  string `json:"folder,omitempty"`
+	Server  string `json:"server,omitempty"`
+	Files   int    `json:"files,omitempty"`
+	Enabled bool   `json:"enabled"`
+	// ID is what `skills enable/disable` takes: the name for a local skill,
+	// server/name for a server's.
+	ID string `json:"id"`
+}
+
+// SkillFolder is one configured folder of skills.
+type SkillFolder struct {
+	Path   string `json:"path"`
+	Exists bool   `json:"exists"`
+	Skills int    `json:"skills"`
+}
+
+// SkillsReport lists skill folders and every skill.
+type SkillsReport struct {
+	Folders []SkillFolder `json:"folders"`
+	Skills  []SkillInfo   `json:"skills"`
+}
+
+// Edited is a config edit's result.
+type Edited struct {
+	Message string `json:"message"`
+}
+
+// ImportRequest asks to copy an agent config's stdio servers into the hub.
+type ImportRequest struct {
+	// From is the agent config (default ~/.claude.json).
+	From    string   `json:"from,omitempty"`
+	DryRun  bool     `json:"dryRun,omitempty"`
+	Force   bool     `json:"force,omitempty"`
+	Include []string `json:"include,omitempty"`
+}
+
+// ImportItem is one server an import considered.
+type ImportItem struct {
+	Name    string   `json:"name"`
+	// Action: add, unchanged, replace, conflict, remote or skipped.
+	Action  string   `json:"action"`
+	Command string   `json:"command,omitempty"`
+	EnvKeys []string `json:"envKeys,omitempty"`
+	Reason  string   `json:"reason,omitempty"`
+}
+
+// ImportPlan is what an import did (or would do), and the commands that
+// switch the agent over to the hub.
+type ImportPlan struct {
+	From     string       `json:"from"`
+	Config   string       `json:"config"`
+	DryRun   bool         `json:"dryRun"`
+	Items    []ImportItem `json:"items"`
+	Commands []string     `json:"commands"`
+	Added    int          `json:"added"`
+}
+
+// Snapshot is everything a UI shows, in one value: what `status --watch
+// --json` prints a line of whenever something changes.
+type Snapshot struct {
+	Status  Status        `json:"status"`
+	Servers ServersReport `json:"servers"`
+	Skills  SkillsReport  `json:"skills"`
+}
+
+// AgentInfo is one agent mcp-hub can be added to.
+type AgentInfo struct {
+	Name string `json:"name"`
+	// Installed: the agent's CLI was found.
+	Installed bool `json:"installed"`
+	// Configured: the agent has the hub as a server (nil when unknown).
+	Configured *bool  `json:"configured,omitempty"`
+	Path       string `json:"path,omitempty"`
+}
+
+// AgentsReport says how to connect agents to the hub.
+type AgentsReport struct {
+	// Command is the shim's command line, for any stdio MCP client.
+	Command []string    `json:"command"`
+	Agents  []AgentInfo `json:"agents"`
+}
