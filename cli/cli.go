@@ -1,0 +1,337 @@
+// Package cli is mcp-hub's command line, as a cobra command an app can
+// mount in its own CLI (Butler does) or run on its own (cmd/mcp-hub).
+//
+// All of mcp-hub's behavior lives here and in the packages under it; UIs
+// are thin wrappers that run these commands with --json (or use the client
+// package directly).
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"syscall"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/austindrummond/mcp-hub/client"
+	"github.com/austindrummond/mcp-hub/config"
+	"github.com/austindrummond/mcp-hub/daemon"
+	"github.com/austindrummond/mcp-hub/protocol"
+)
+
+// Options configure the command for the app that mounts it.
+type Options struct {
+	// Use is the command's name ("mcp-hub", or "mcp-hub" under butler).
+	Use string
+	// Version is reported to agents, clients and --version.
+	Version string
+	// Layout says where things live (default config.DefaultLayout).
+	Layout func() config.Layout
+	// ShimCommand is how an agent starts the shim (default: this binary
+	// with no arguments). It's what `claude mcp add` registers.
+	ShimCommand []string
+	// DaemonCommand starts a hub in the background (default: this binary
+	// with "daemon"). Set it to nil when the app runs the hub itself (Butler
+	// runs daemon.Run inside its own daemon) and set StartHub instead.
+	DaemonCommand []string
+	// StartHub, when set, replaces starting DaemonCommand.
+	StartHub func() error
+	// LaunchAgentLabel enables `install` and `uninstall` ("" hides them).
+	LaunchAgentLabel string
+	// ServerName is what agents call the hub ("mcp-hub").
+	ServerName string
+}
+
+func (o *Options) defaults() {
+	if o.Use == "" {
+		o.Use = "mcp-hub"
+	}
+	if o.Version == "" {
+		o.Version = "dev"
+	}
+	if o.Layout == nil {
+		o.Layout = config.DefaultLayout
+	}
+	exe := executable()
+	if o.ShimCommand == nil {
+		o.ShimCommand = []string{exe}
+	}
+	if o.DaemonCommand == nil && o.StartHub == nil {
+		o.DaemonCommand = []string{exe, "daemon"}
+	}
+	if o.ServerName == "" {
+		o.ServerName = "mcp-hub"
+	}
+}
+
+func executable() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return "mcp-hub"
+	}
+	if r, err := filepath.EvalSymlinks(exe); err == nil {
+		return r
+	}
+	return exe
+}
+
+type app struct {
+	Options
+	json bool
+	out  io.Writer
+}
+
+// NewCommand is mcp-hub's command tree.
+func NewCommand(o Options) *cobra.Command {
+	o.defaults()
+	a := &app{Options: o, out: os.Stdout}
+	root := &cobra.Command{
+		Use:   o.Use,
+		Short: "One shared MCP server for every agent session",
+		Long: "mcp-hub runs each of your MCP servers once and shares it with every agent session.\n\n" +
+			"With no command it's the MCP server an agent runs (over stdio). It relays to the hub,\n" +
+			"starting the hub when none is running.",
+		Version:       o.Version,
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		Args:          cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return a.runShim()
+		},
+	}
+	root.PersistentFlags().BoolVar(&a.json, "json", false, "print JSON (for scripts and UIs)")
+	root.AddCommand(
+		a.daemonCmd(), a.startCmd(), a.stopCmd(), a.statusCmd(), a.serversCmd(),
+		a.sessionsCmd(), a.skillsCmd(), a.importCmd(), a.agentsCmd(), a.configCmd(),
+	)
+	if o.LaunchAgentLabel != "" {
+		root.AddCommand(a.installCmd(), a.uninstallCmd())
+	}
+	return root
+}
+
+// Main runs the command as a program and exits.
+func Main(o Options) {
+	cmd := NewCommand(o)
+	if err := cmd.Execute(); err != nil {
+		jsonOut := false
+		for _, arg := range os.Args[1:] {
+			if arg == "--json" {
+				jsonOut = true
+			}
+		}
+		if jsonOut {
+			json.NewEncoder(os.Stdout).Encode(map[string]string{"error": err.Error()})
+		} else {
+			fmt.Fprintf(os.Stderr, "%s: %v\n", cmd.Name(), err)
+		}
+		os.Exit(1)
+	}
+}
+
+// print shows v as JSON with --json, else runs human.
+func (a *app) print(v any, human func(w io.Writer)) error {
+	if a.json {
+		enc := json.NewEncoder(a.out)
+		enc.SetIndent("", "  ")
+		return enc.Encode(v)
+	}
+	human(a.out)
+	return nil
+}
+
+func (a *app) layout() config.Layout {
+	l := a.Layout()
+	if err := l.Migrate(); err != nil {
+		fmt.Fprintf(os.Stderr, "%s: %v\n", a.Use, err)
+	}
+	return l
+}
+
+// dial connects to a running hub (ErrNotRunning when there's none).
+func (a *app) dial() (*client.Client, error) {
+	return client.Dial(a.layout().Socket)
+}
+
+// edit runs a config edit through the hub when it runs (so it applies at
+// once), else straight on the file.
+func (a *app) edit(method string, params any, offline func(path string) (string, error)) error {
+	var msg string
+	c, err := a.dial()
+	if err == nil {
+		defer c.Close()
+		msg, err = c.Edit(method, params)
+	} else {
+		msg, err = offline(a.layout().ConfigFile)
+	}
+	if err != nil {
+		return err
+	}
+	return a.print(protocol.Edited{Message: msg}, func(w io.Writer) { fmt.Fprintln(w, msg) })
+}
+
+// MARK: shim and daemon
+
+func (a *app) runShim() error {
+	l := a.layout()
+	return a.shim(l)
+}
+
+func (a *app) daemonCmd() *cobra.Command {
+	idle := -1
+	cmd := &cobra.Command{
+		Use:   "daemon",
+		Short: "Run the hub in the foreground (what the LaunchAgent and the shim start)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			exit := time.Duration(0)
+			if idle < 0 {
+				if s, err := strconv.Atoi(os.Getenv("MCP_HUB_IDLE_EXIT")); err == nil && s > 0 {
+					exit = time.Duration(s) * time.Second
+				}
+			} else {
+				exit = time.Duration(idle) * time.Second
+			}
+			prime := time.Duration(0)
+			if s, err := strconv.Atoi(os.Getenv("MCP_HUB_PRIME_WAIT_SECS")); err == nil && s >= 0 {
+				prime = time.Duration(s) * time.Second
+			}
+			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+			defer stop()
+			return daemon.Run(ctx, a.daemonOptions(exit, prime))
+		},
+	}
+	cmd.Flags().IntVar(&idle, "idle-exit", -1, "exit after this many seconds with no sessions (0: never)")
+	return cmd
+}
+
+func (a *app) daemonOptions(idle, prime time.Duration) daemon.Options {
+	o := daemon.Options{
+		Layout: a.layout(), Version: a.Version, IdleExit: idle, PrimeWait: prime,
+		HubNames: []string{a.ServerName, filepath.Base(a.ShimCommand[0])}, AddCommand: a.ShimCommand, ServerName: a.ServerName,
+	}
+	if a.LaunchAgentLabel != "" {
+		o.LaunchAgent = func() string {
+			if a.launchAgentInstalled() {
+				return "installed"
+			}
+			return "not installed"
+		}
+	}
+	return o
+}
+
+// startBackground starts a hub that keeps running after this process (and
+// exits after idle when idle > 0).
+func (a *app) startBackground(idle int) error {
+	if a.StartHub != nil {
+		return a.StartHub()
+	}
+	l := a.layout()
+	if config.IsDefault() && a.LaunchAgentLabel != "" && a.launchAgentInstalled() {
+		target := fmt.Sprintf("gui/%d/%s", os.Getuid(), a.LaunchAgentLabel)
+		if exec.Command("/bin/launchctl", "kickstart", target).Run() == nil {
+			return nil
+		}
+		if exec.Command("/bin/launchctl", "bootstrap", fmt.Sprintf("gui/%d", os.Getuid()), a.plistPath()).Run() == nil {
+			return nil
+		}
+	}
+	if len(a.DaemonCommand) == 0 {
+		return errors.New("no way to start the hub")
+	}
+	if err := daemon.PrepareDir(filepath.Dir(l.Socket)); err != nil {
+		return err
+	}
+	os.MkdirAll(filepath.Dir(l.LogFile), 0o700)
+	log, err := os.OpenFile(l.LogFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	defer log.Close()
+	cmd := exec.Command(a.DaemonCommand[0], a.DaemonCommand[1:]...)
+	cmd.Dir = "/"
+	cmd.Stderr = log
+	cmd.Env = append(os.Environ(), fmt.Sprintf("MCP_HUB_IDLE_EXIT=%d", idle))
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("can't start the hub: %w", err)
+	}
+	go cmd.Wait()
+	return nil
+}
+
+// waitForHub waits until a hub answers.
+func (a *app) waitForHub(d time.Duration) error {
+	deadline := time.Now().Add(d)
+	for {
+		c, err := a.dial()
+		if err == nil {
+			c.Close()
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func (a *app) startCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "start",
+		Short: "Start the hub in the background (it keeps running until stopped)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			msg := "The hub is already running"
+			if c, err := a.dial(); err == nil {
+				c.Close()
+			} else {
+				if err := a.startBackground(0); err != nil {
+					return err
+				}
+				if err := a.waitForHub(10 * time.Second); err != nil {
+					return fmt.Errorf("the hub didn't start; see %s", config.Tilde(a.layout().LogFile))
+				}
+				msg = "Started the hub"
+			}
+			return a.print(protocol.Edited{Message: msg}, func(w io.Writer) { fmt.Fprintln(w, msg) })
+		},
+	}
+}
+
+func (a *app) stopCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "stop",
+		Short: "Stop the hub and its servers (agents start it again when they need it)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := a.dial()
+			if err != nil {
+				return a.print(protocol.Edited{Message: "The hub isn't running"}, func(w io.Writer) { fmt.Fprintln(w, "The hub isn't running") })
+			}
+			st, err := c.Status()
+			c.Close()
+			if err != nil {
+				return err
+			}
+			if a.LaunchAgentLabel != "" && a.launchAgentInstalled() && config.IsDefault() {
+				return fmt.Errorf("the LaunchAgent keeps the hub running; run `%s uninstall` to stop it for good", a.Use)
+			}
+			if err := syscall.Kill(st.PID, syscall.SIGTERM); err != nil {
+				return fmt.Errorf("can't stop pid %d: %w", st.PID, err)
+			}
+			msg := "Stopped the hub"
+			return a.print(protocol.Edited{Message: msg}, func(w io.Writer) { fmt.Fprintln(w, msg) })
+		},
+	}
+}
