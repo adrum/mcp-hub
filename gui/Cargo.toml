@@ -10,10 +10,8 @@ name = "mcp-hub-gui"
 path = "src/main.rs"
 
 [dependencies]
-mcp-hub = { path = "../hub" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "59e7c017b968fdcfe289b6bdfc6eaffc09388b11" }
 serde_json.workspace = true
-tungstenite.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

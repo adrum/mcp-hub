@@ -14,18 +14,9 @@ use objc2_foundation::{NSData, NSSize, NSString};
 
 use crate::menu_icon::{self, State};
 
-/// Called with where the icon is (see `Anchor`) and whether to take focus.
-type OnShow = Box<dyn Fn(Option<Anchor>, bool) + Send + Sync>;
+/// Called with whether the icon was clicked (false when it first appears).
+type OnShow = Box<dyn Fn(bool) + Send + Sync>;
 static ON_CLICK: OnceLock<OnShow> = OnceLock::new();
-
-/// Where the icon sits on its screen, in points.
-#[derive(Clone, Copy, Debug)]
-pub struct Anchor {
-    /// From the icon's center to the screen's right edge.
-    pub from_right: f32,
-    /// The width of the icon's screen.
-    pub screen_width: f32,
-}
 
 thread_local! {
     /// The item, on the main thread, for the app's life.
@@ -42,7 +33,7 @@ define_class!(
         #[unsafe(method(clicked:))]
         fn clicked(&self, _sender: Option<&AnyObject>) {
             if let Some(f) = ON_CLICK.get() {
-                f(anchor(self.mtm()), true);
+                f(true);
             }
         }
     }
@@ -93,31 +84,10 @@ fn plural(n: usize, what: &str) -> String {
     }
 }
 
-/// Where the icon is now: the menu bar can put it anywhere, and on any screen.
-fn anchor(mtm: MainThreadMarker) -> Option<Anchor> {
-    ITEM.with(|slot| {
-        let slot = slot.borrow();
-        let window = slot.as_ref()?.button(mtm)?.window()?;
-        let icon = window.frame();
-        let screen = window.screen()?.frame();
-        // Right after the icon is created macOS hasn't placed it yet, and it
-        // reads as sitting at the screen's left edge. Without a real position,
-        // let the caller fall back to the right edge.
-        if icon.size.width <= 0.0 || icon.origin.x <= screen.origin.x {
-            return None;
-        }
-        let center = icon.origin.x + icon.size.width / 2.0;
-        Some(Anchor {
-            from_right: (screen.origin.x + screen.size.width - center) as f32,
-            screen_width: screen.size.width as f32,
-        })
-    })
-}
-
 /// Put the icon in the menu bar once the app's run loop is going. `on_show`
-/// runs on the main thread when it's clicked, and once without focus when
-/// the icon first appears.
-pub fn install(on_show: impl Fn(Option<Anchor>, bool) + Send + Sync + 'static) {
+/// runs on the main thread when it's clicked (true), and once when the icon
+/// first appears (false).
+pub fn install(on_show: impl Fn(bool) + Send + Sync + 'static) {
     let _ = ON_CLICK.set(Box::new(on_show));
     dispatch2::DispatchQueue::main().exec_async(|| {
         let Some(mtm) = MainThreadMarker::new() else {
@@ -136,7 +106,7 @@ pub fn install(on_show: impl Fn(Option<Anchor>, bool) + Send + Sync + 'static) {
         }
         ITEM.with(|slot| *slot.borrow_mut() = Some(item));
         if let Some(f) = ON_CLICK.get() {
-            f(anchor(mtm), false);
+            f(false);
         }
     });
 }

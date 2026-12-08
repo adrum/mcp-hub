@@ -1,40 +1,42 @@
-//! mcp-hub's menu bar app: whether the hub runs, which servers it shares and
-//! with how many agent sessions, and the registry (servers and skill
-//! folders) to edit. A client of the hub and of servers.json: quitting it
-//! stops nothing.
+//! mcp-hub's Mac app: a window to manage the MCP servers the hub shares and
+//! the skills it serves, plus a menu bar icon that shows the hub's state.
+//!
+//! It's a thin wrapper over the `mcp-hub` CLI (see `cli`): everything it
+//! shows comes from `mcp-hub status --watch --json`, and everything it does
+//! runs an `mcp-hub` command. Quitting it stops nothing.
 
+mod cli;
 mod glyphs;
 #[cfg(target_os = "macos")]
 mod login_item;
 #[cfg(target_os = "macos")]
 mod menu_icon;
-mod setup;
 #[cfg(target_os = "macos")]
 mod status_item;
-mod watch;
 
+use std::collections::BTreeSet;
+use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rune::{
     Align, App, AppHandle, AppSpec, Color, Cx, DisplayTarget, El, Icon, LoopSpec,
-    OverlayPlacement, ScreenEdge, Shadow, SystemMaterial, TextEdit, TextStyle, Transition, Tx,
-    WindowOptions, WindowSpec, col, el, icon, oklch, row, spacer, text, text_input,
+    OverlayPlacement, ScreenEdge, ScrollSpec, Shadow, TextEdit, TextStyle, Titlebar, Transition,
+    Tx, WindowOptions, WindowSpec, col, el, icon, oklch, row, spacer, text, text_input,
 };
+use serde_json::Value;
 
-const WIDTH: f32 = 380.0;
-/// How long a confirmation stays up.
-const TOAST_FOR: Duration = Duration::from_millis(3600);
+use cli::{b, list, n, s};
 
-/// A setup action that runs off the UI thread.
-#[derive(Clone, Copy, PartialEq)]
-enum Job {
-    StartHub,
-    Claude,
-    Import,
-    LaunchAgent,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    Login,
+const SIDEBAR: f32 = 216.0;
+const TITLEBAR: f32 = 52.0;
+const TOAST_FOR: Duration = Duration::from_millis(4200);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Servers,
+    Skills,
+    Setup,
 }
 
 struct Toast {
@@ -44,107 +46,231 @@ struct Toast {
     until: Instant,
 }
 
-/// What a remove button is waiting to have confirmed.
-#[derive(Clone, PartialEq)]
-enum Removing {
-    Server(String),
-    Skills(String),
+/// The server being edited.
+struct Editing {
+    name: String,
+    command: TextEdit,
+    env: TextEdit,
+    idle: TextEdit,
+    /// Env keys it had, to unset the ones taken out.
+    keys: Vec<String>,
 }
 
-struct Panel {
-    me: AppHandle<Panel>,
-    hub: watch::HubStatus,
-    reg: setup::Registry,
-    launch_agent: bool,
-    /// Opening this app at login; None outside an app bundle.
-    login: Option<bool>,
-    /// Claude Code's CLI was found (known right away, unlike `claude`).
-    claude_code: bool,
-    /// None until the first check finishes; then whether Claude Code is
-    /// installed, and whether it has the hub.
-    claude: Option<Option<bool>>,
-    binary: bool,
+struct State {
+    me: AppHandle<State>,
+    /// The latest snapshot (status, servers, skills); Null until the first.
+    snap: Value,
+    tab: Tab,
     toast: Option<Toast>,
     toast_seq: u64,
-    busy: Option<Job>,
-    /// The add-server form.
+    /// The action running, by key, so its button shows a spinner.
+    busy: BTreeSet<String>,
+    // Servers
     adding: bool,
-    name_edit: TextEdit,
-    command_edit: TextEdit,
-    /// The add-skill-folder form.
-    adding_skills: bool,
-    skills_edit: TextEdit,
-    removing: Option<Removing>,
-    setup_open: bool,
+    add_name: TextEdit,
+    add_command: TextEdit,
+    add_env: TextEdit,
+    editing: Option<Editing>,
+    removing: Option<String>,
+    // Skills
+    source: TextEdit,
+    /// What `skills add --list` found in the source.
+    preview: Option<Value>,
+    picked: BTreeSet<String>,
+    folder: TextEdit,
+    // Setup
+    agents: Option<Value>,
+    import: Option<Value>,
+    login: Option<bool>,
 }
 
-impl Panel {
-    /// Each setup step shown, and whether it's done.
-    fn setup_steps(&self) -> Vec<bool> {
-        let mut steps = vec![!self.reg.servers.is_empty()];
-        if self.claude_code {
-            steps.push(self.claude == Some(Some(true)));
-        }
-        steps.push(self.launch_agent);
-        steps
-    }
-}
+// MARK: actions
 
-/// Re-read what's on disk: the registry, the LaunchAgent, the binary.
-fn refresh_local(s: &mut Panel) {
-    s.reg = setup::load_registry();
-    s.launch_agent = setup::launch_agent_installed();
-    s.binary = setup::hub_binary().is_some();
-    s.claude_code = setup::claude_installed();
-    #[cfg(target_os = "macos")]
-    {
-        s.login = setup::in_app_bundle().then(|| login_item::status() == login_item::Status::On);
-    }
-}
-
-fn toast(s: &mut Panel, tx: &mut Tx, text: impl Into<String>, failed: bool) {
-    s.toast_seq += 1;
-    s.toast = Some(Toast {
-        text: text.into(),
-        failed,
-        seq: s.toast_seq,
-        until: Instant::now() + TOAST_FOR,
-    });
+fn toast(st: &mut State, tx: &mut Tx, text: impl Into<String>, failed: bool) {
+    st.toast_seq += 1;
+    st.toast = Some(Toast { text: text.into(), failed, seq: st.toast_seq, until: Instant::now() + TOAST_FOR });
     tx.wake_after(TOAST_FOR + Duration::from_millis(50));
 }
 
-/// Report a quick, synchronous action's result and re-read the registry.
-fn report(s: &mut Panel, tx: &mut Tx, result: Result<String, String>) {
-    refresh_local(s);
-    match result {
-        Ok(m) => toast(s, tx, m, false),
-        Err(e) => toast(s, tx, e, true),
+fn args(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| s.to_string()).collect()
+}
+
+/// Run a CLI command off the UI thread, then hand its result to `done`.
+fn run(st: &mut State, key: &str, argv: Vec<String>, done: impl FnOnce(&mut State, &mut Tx, Result<Value, String>) + Send + 'static) {
+    if !st.busy.insert(key.to_string()) {
+        return;
+    }
+    let me = st.me.clone();
+    let key = key.to_string();
+    thread::spawn(move || {
+        let result = cli::run(&argv);
+        me.update(move |st, tx| {
+            st.busy.remove(&key);
+            done(st, tx, result);
+        });
+    });
+}
+
+/// Run a command whose answer is a message to show.
+fn act(st: &mut State, key: &str, argv: Vec<String>) {
+    run(st, key, argv, |st, tx, r| match r {
+        Ok(v) => toast(st, tx, cli::message(&v, "Done"), false),
+        Err(e) => toast(st, tx, e, true),
+    });
+}
+
+fn copy(st: &mut State, tx: &mut Tx, what: &str, done: &str) {
+    match cli::copy_to_clipboard(what) {
+        Ok(()) => toast(st, tx, done, false),
+        Err(e) => toast(st, tx, e, true),
     }
 }
 
-/// Run a setup action off the UI thread, then show its result.
-fn act(s: &mut Panel, job: Job, f: fn() -> Result<String, String>) {
-    if s.busy.is_some() {
+fn env_args(env: &str, out: &mut Vec<String>) -> Result<Vec<String>, String> {
+    let mut keys = Vec::new();
+    for line in env.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let Some((k, _)) = line.split_once('=') else {
+            return Err(format!("Write environment variables as KEY=VALUE, not {line:?}"));
+        };
+        keys.push(k.trim().to_string());
+        out.push("--env".into());
+        out.push(line.to_string());
+    }
+    Ok(keys)
+}
+
+fn add_server(st: &mut State, _tx: &mut Tx) {
+    let mut argv = args(&["servers", "add", st.add_name.text.trim(), "--command-line", st.add_command.text.trim()]);
+    if let Err(e) = env_args(&st.add_env.text, &mut argv) {
+        st.toast = None;
+        st.toast_seq += 1;
+        st.toast = Some(Toast { text: e, failed: true, seq: st.toast_seq, until: Instant::now() + TOAST_FOR });
         return;
     }
-    s.busy = Some(job);
-    let me = s.me.clone();
-    thread::spawn(move || {
-        let result = f();
-        me.update(move |s, tx| {
-            s.busy = None;
-            report(s, tx, result);
-        });
-        if job == Job::Claude {
-            let claude = setup::claude_configured();
-            me.update(move |s, _| s.claude = Some(claude));
+    run(st, "add-server", argv, |st, tx, r| match r {
+        Ok(v) => {
+            st.adding = false;
+            st.add_name = TextEdit::new("");
+            st.add_command = TextEdit::new("");
+            st.add_env = TextEdit::new("");
+            toast(st, tx, cli::message(&v, "Added"), false);
         }
+        Err(e) => toast(st, tx, e, true),
+    });
+}
+
+fn start_edit(st: &mut State, name: String) {
+    st.removing = None;
+    run(st, &format!("edit-{name}"), args(&["servers", "show", &name]), move |st, tx, r| match r {
+        Ok(v) => {
+            let mut cmd = vec![cli::quote(s(&v, &["command"]))];
+            cmd.extend(list(&v, &["args"]).iter().filter_map(Value::as_str).map(cli::quote));
+            let env = v.get("env").and_then(Value::as_object).cloned().unwrap_or_default();
+            let mut keys: Vec<String> = env.keys().cloned().collect();
+            keys.sort();
+            let env_text = keys
+                .iter()
+                .map(|k| format!("{k}={}", env[k].as_str().unwrap_or("")))
+                .collect::<Vec<_>>()
+                .join("\n");
+            st.editing = Some(Editing {
+                name,
+                command: TextEdit::new(cmd.join(" ")),
+                env: TextEdit::new(env_text),
+                idle: TextEdit::new(n(&v, &["idleTimeoutSecs"]).to_string()),
+                keys,
+            });
+        }
+        Err(e) => toast(st, tx, e, true),
+    });
+}
+
+fn save_edit(st: &mut State, tx: &mut Tx) {
+    let Some(e) = &st.editing else { return };
+    let mut argv = args(&["servers", "set", &e.name, "--command-line", e.command.text.trim()]);
+    if let Ok(idle) = e.idle.text.trim().parse::<u64>() {
+        argv.push("--idle-timeout".into());
+        argv.push(idle.to_string());
+    }
+    let kept = match env_args(&e.env.text, &mut argv) {
+        Ok(k) => k,
+        Err(msg) => return toast(st, tx, msg, true),
+    };
+    for k in &e.keys {
+        if !kept.contains(k) {
+            argv.push("--unset-env".into());
+            argv.push(k.clone());
+        }
+    }
+    let key = format!("save-{}", e.name);
+    run(st, &key, argv, |st, tx, r| match r {
+        Ok(v) => {
+            st.editing = None;
+            toast(st, tx, cli::message(&v, "Saved"), false);
+        }
+        Err(e) => toast(st, tx, e, true),
+    });
+}
+
+fn find_skills(st: &mut State, _tx: &mut Tx) {
+    let source = st.source.text.trim().to_string();
+    if source.is_empty() {
+        return;
+    }
+    st.preview = None;
+    run(st, "preview", args(&["skills", "add", &source, "--list"]), |st, tx, r| match r {
+        Ok(v) => {
+            st.picked = list(&v, &["found"])
+                .iter()
+                .filter(|f| !b(f, &["installed"]))
+                .map(|f| s(f, &["name"]).to_string())
+                .collect();
+            st.preview = Some(v);
+        }
+        Err(e) => toast(st, tx, e, true),
+    });
+}
+
+fn install_picked(st: &mut State, _tx: &mut Tx) {
+    let source = st.source.text.trim().to_string();
+    let mut argv = args(&["skills", "add", &source, "-y"]);
+    for name in &st.picked {
+        argv.push("--skill".into());
+        argv.push(name.clone());
+    }
+    run(st, "install", argv, |st, tx, r| match r {
+        Ok(v) => {
+            let names: Vec<&str> = list(&v, &["results"]).iter().map(|r| s(r, &["name"])).collect();
+            let msg = format!("Installed {}", names.join(", "));
+            st.preview = None;
+            st.picked.clear();
+            st.source = TextEdit::new("");
+            toast(st, tx, msg, false);
+        }
+        Err(e) => toast(st, tx, e, true),
+    });
+}
+
+fn add_folder(st: &mut State, _tx: &mut Tx) {
+    let path = st.folder.text.trim().to_string();
+    run(st, "add-folder", args(&["skills", "folders", "add", &path]), |st, tx, r| match r {
+        Ok(v) => {
+            st.folder = TextEdit::new("");
+            toast(st, tx, cli::message(&v, "Added"), false);
+        }
+        Err(e) => toast(st, tx, e, true),
+    });
+}
+
+fn check_agents(st: &mut State) {
+    run(st, "agents", args(&["agents", "--check"]), |st, _, r| {
+        st.agents = r.ok();
     });
 }
 
 // MARK: look
 
-/// The panel's colors, in the system's light or dark appearance.
 #[derive(Clone, Copy)]
 struct Palette {
     dark: bool,
@@ -152,45 +278,33 @@ struct Palette {
     text: Color,
     secondary: Color,
     tertiary: Color,
-    /// Grouped rows sit on this.
     group: Color,
     hairline: Color,
     accent: Color,
     green: Color,
     orange: Color,
     red: Color,
+    ground: Color,
+    sidebar: Color,
 }
 
 fn palette(dark: bool) -> Palette {
     let ink = if dark { Color::WHITE } else { Color::BLACK };
+    let hex = |h: &str| rune::color::hex(h).unwrap_or(Color::BLACK);
     Palette {
         dark,
         ink,
         text: ink.alpha(0.86),
         secondary: ink.alpha(if dark { 0.56 } else { 0.52 }),
-        tertiary: ink.alpha(if dark { 0.32 } else { 0.28 }),
-        group: if dark {
-            Color::WHITE.alpha(0.065)
-        } else {
-            Color::WHITE.alpha(0.62)
-        },
-        hairline: ink.alpha(if dark { 0.1 } else { 0.08 }),
+        tertiary: ink.alpha(if dark { 0.32 } else { 0.3 }),
+        group: hex(if dark { "#2b2b2b" } else { "#ffffff" }),
+        hairline: hex(if dark { "#383838" } else { "#e3e3e3" }),
         accent: rune::tok::accent(0, dark),
-        green: if dark {
-            oklch(0.76, 0.17, 150.0)
-        } else {
-            oklch(0.62, 0.17, 150.0)
-        },
-        orange: if dark {
-            oklch(0.78, 0.15, 65.0)
-        } else {
-            oklch(0.66, 0.16, 60.0)
-        },
-        red: if dark {
-            oklch(0.70, 0.19, 25.0)
-        } else {
-            oklch(0.58, 0.21, 27.0)
-        },
+        green: if dark { oklch(0.76, 0.17, 150.0) } else { oklch(0.62, 0.17, 150.0) },
+        orange: if dark { oklch(0.78, 0.15, 65.0) } else { oklch(0.66, 0.16, 60.0) },
+        red: if dark { oklch(0.70, 0.19, 25.0) } else { oklch(0.58, 0.21, 27.0) },
+        ground: hex(if dark { "#1e1e1e" } else { "#f5f5f5" }),
+        sidebar: hex(if dark { "#262626" } else { "#ebebeb" }),
     }
 }
 
@@ -202,37 +316,24 @@ fn mono(size: f32, weight: f32) -> TextStyle {
     font(size, weight).family(rune::tok::Family::SystemMono)
 }
 
-/// A rounded tile with a white glyph on a soft vertical gradient, as System
-/// Settings draws its row icons.
 fn tile(glyph: &'static Icon, hue: f32, chroma: f32, size: f32) -> El {
-    let top = oklch(0.74, chroma, hue);
-    let bottom = oklch(0.6, chroma, hue + 8.0);
     row()
         .size(size, size)
         .radius(size * 0.26)
         .continuous_corners()
-        .gradient(top, bottom)
+        .gradient(oklch(0.74, chroma, hue), oklch(0.6, chroma, hue + 8.0))
         .border(0.5, Color::BLACK.alpha(0.08))
         .center()
         .child(icon(glyph, size * 0.62).color(Color::WHITE))
         .a11y_hidden()
 }
 
-/// A steady hue for a server, from its name.
 fn hue_of(name: &str) -> f32 {
-    let h = name
-        .bytes()
-        .fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
-    (h % 360) as f32
+    (name.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) % 360) as f32
 }
 
-/// A dot with a soft halo that breathes, for something live.
 fn live_dot(color: Color, live: bool) -> El {
-    let dot = el()
-        .absolute(3.0, 3.0)
-        .size(7.0, 7.0)
-        .radius(3.5)
-        .fill(color);
+    let dot = el().absolute(3.0, 3.0).size(7.0, 7.0).radius(3.5).fill(color);
     let mut holder = el().size(13.0, 13.0).a11y_hidden();
     if live {
         holder = holder.child(
@@ -251,16 +352,10 @@ fn spinner(p: Palette, size: f32) -> El {
     row()
         .size(size, size)
         .center()
-        .child(
-            icon(&glyphs::SPINNER, size)
-                .color(p.secondary)
-                .looping(LoopSpec::rotation(0.8)),
-        )
+        .child(icon(&glyphs::SPINNER, size).color(p.secondary).looping(LoopSpec::rotation(0.8)))
         .label("Working")
 }
 
-/// A push button in the macOS 26 style: a capsule, filled with the accent
-/// when it's the main action.
 fn button(p: Palette, label: &str, primary: bool) -> El {
     let (fill, ink) = if primary {
         (p.accent, Color::WHITE)
@@ -282,6 +377,15 @@ fn button(p: Palette, label: &str, primary: bool) -> El {
         .child(text(label.to_string()).font(font(12.0, 590.0)).color(ink))
 }
 
+/// A button that shows a spinner while its action runs.
+fn busy_button(p: Palette, st: &State, key: &str, label: &str, primary: bool) -> Option<El> {
+    if st.busy.contains(key) {
+        None
+    } else {
+        Some(button(p, label, primary))
+    }
+}
+
 fn danger_button(p: Palette, label: &str) -> El {
     row()
         .key(format!("danger-{label}"))
@@ -292,17 +396,15 @@ fn danger_button(p: Palette, label: &str) -> El {
         .fill(p.red)
         .hover(Color::WHITE.alpha(0.14))
         .press(Color::BLACK.alpha(0.1))
-        .press_scale(0.97)
         .role("button")
         .label(label.to_string())
         .child(text(label.to_string()).font(font(12.0, 590.0)).color(Color::WHITE))
 }
 
-/// A small borderless glyph button.
 fn glyph_button(p: Palette, key: String, glyph: &'static Icon, label: String) -> El {
     row()
         .key(key)
-        .size(24.0, 24.0)
+        .size(26.0, 26.0)
         .radius(6.0)
         .center()
         .hover(p.ink.alpha(0.06))
@@ -310,18 +412,9 @@ fn glyph_button(p: Palette, key: String, glyph: &'static Icon, label: String) ->
         .role("button")
         .label(label.clone())
         .help(label)
-        .child(icon(glyph, 15.0).color(p.tertiary))
+        .child(icon(glyph, 15.0).color(p.secondary))
 }
 
-fn done_mark(p: Palette, label: &str) -> El {
-    row()
-        .gap(4.0)
-        .center_y()
-        .child(icon(&glyphs::CHECK, 14.0).color(p.green))
-        .child(text(label.to_string()).font(font(12.0, 560.0)).color(p.secondary))
-}
-
-/// A switch drawn as an NSSwitch: a 32 × 18 capsule whose knob springs across.
 fn switch(p: Palette, on: bool) -> El {
     let knob = el()
         .key("knob")
@@ -336,18 +429,20 @@ fn switch(p: Palette, on: bool) -> El {
         .radius(9.0)
         .px(1.0)
         .center_y()
-        .fill(if on {
-            p.accent
-        } else {
-            p.ink.alpha(if p.dark { 0.2 } else { 0.11 })
-        })
+        .fill(if on { p.accent } else { p.ink.alpha(if p.dark { 0.2 } else { 0.11 }) })
         .role("switch")
         .checked(on);
-    if on {
-        track.justify_end().child(knob)
-    } else {
-        track.child(knob)
-    }
+    if on { track.justify_end().child(knob) } else { track.child(knob) }
+}
+
+fn chip(p: Palette, label: &str, color: Color) -> El {
+    row()
+        .h(18.0)
+        .px(7.0)
+        .radius(9.0)
+        .center()
+        .fill(color.alpha(if p.dark { 0.18 } else { 0.12 }))
+        .child(text(label.to_string()).font(font(10.5, 620.0)).color(color))
 }
 
 fn section(p: Palette, title: &str, accessory: El) -> El {
@@ -355,102 +450,106 @@ fn section(p: Palette, title: &str, accessory: El) -> El {
         .w_full()
         .px(4.0)
         .center_y()
-        .child(
-            text(title.to_string())
-                .font(font(12.0, 650.0))
-                .color(p.secondary)
-                .role("heading")
-                .level(2),
-        )
+        .child(text(title.to_string()).font(font(13.0, 680.0)).color(p.text).role("heading").level(2))
         .child(spacer())
         .child(accessory)
 }
 
-/// Rows on one rounded card, parted by hairlines that start after the icons.
+fn note(p: Palette, t: &str) -> El {
+    text(t.to_string()).w_full().wrap().px(4.0).font(font(12.0, 450.0).lh(16.0)).color(p.secondary)
+}
+
 fn group(p: Palette, rows: Vec<El>, inset: f32) -> El {
     let mut card = col()
         .w_full()
-        .radius(12.0)
+        .radius(10.0)
         .continuous_corners()
-        .clip_rounded(12.0)
+        .clip_rounded(10.0)
         .fill(p.group)
         .border(0.5, p.hairline);
-    let n = rows.len();
+    let count = rows.len();
     for (i, r) in rows.into_iter().enumerate() {
         card = card.child(r);
-        if i + 1 < n {
-            card = card.child(
-                row()
-                    .w_full()
-                    .child(el().w(inset))
-                    .child(el().h(0.5).grow(1.0).fill(p.hairline)),
-            );
+        if i + 1 < count {
+            card = card.child(row().w_full().child(el().w(inset)).child(el().h(0.5).grow(1.0).fill(p.hairline)));
         }
     }
     card
 }
 
-fn count_badge(p: Palette, n: usize) -> El {
-    row()
-        .h(18.0)
-        .px(7.0)
-        .radius(9.0)
+fn empty_card(p: Palette, glyph: &'static Icon, title: &str, body: &str) -> El {
+    col()
+        .w_full()
+        .padding(22.0)
+        .gap(6.0)
         .center()
-        .fill(p.ink.alpha(0.07))
-        .child(
-            text(n.to_string())
-                .font(font(11.0, 650.0).features("tnum"))
-                .color(p.secondary),
-        )
+        .radius(10.0)
+        .fill(p.group)
+        .border(0.5, p.hairline)
+        .child(icon(glyph, 28.0).color(p.tertiary))
+        .child(text(title.to_string()).font(font(13.0, 600.0)).color(p.text))
+        .child(text(body.to_string()).w_full().wrap().align(Align::Center).font(font(12.0, 450.0).lh(16.0)).color(p.secondary))
 }
 
-/// A "+ Add" link for a section header.
-fn add_link(p: Palette, key: &str, label: &str) -> El {
-    row()
+type EditOf = for<'a> fn(&'a mut State) -> &'a mut TextEdit;
+
+fn field(p: Palette, edit: &TextEdit, key: &str, placeholder: &str, of: EditOf, submit: Option<fn(&mut State, &mut Tx)>) -> El {
+    let mut input = text_input(edit, mono(12.0, 450.0))
+        .single_line()
         .key(key.to_string())
-        .h(20.0)
-        .px(6.0)
-        .gap(3.0)
-        .radius(6.0)
-        .center_y()
-        .hover(p.ink.alpha(0.06))
-        .press(p.ink.alpha(0.1))
-        .role("button")
-        .label(label.to_string())
-        .child(icon(&glyphs::PLUS, 12.0).color(p.accent))
-        .child(text(label.to_string()).font(font(11.5, 600.0)).color(p.accent))
-}
-
-type EditOf = for<'a> fn(&'a mut Panel) -> &'a mut TextEdit;
-
-/// A one-line text field in a well.
-fn field(p: Palette, edit: &TextEdit, key: &str, label: &str, placeholder: &str, of: EditOf, submit: fn(&mut Panel, &mut Tx)) -> El {
+        .label(placeholder.to_string())
+        .w_full()
+        .color(p.text)
+        .placeholder(placeholder.to_string(), p.tertiary)
+        .caret(p.text, p.accent.alpha(0.3))
+        .on_edit(of);
+    if let Some(f) = submit {
+        input = input.on_submit(f);
+    }
     el().w_full()
-        .h(26.0)
+        .h(28.0)
         .px(8.0)
         .radius(6.0)
-        .fill(p.ink.alpha(if p.dark { 0.08 } else { 0.05 }))
+        .fill(p.ink.alpha(if p.dark { 0.08 } else { 0.04 }))
         .border(0.5, p.hairline)
         .center_y()
+        .child(input)
+}
+
+/// A multi-line field where Return adds a line.
+fn area(p: Palette, edit: &TextEdit, key: &str, placeholder: &str, of: EditOf) -> El {
+    el().w_full()
+        .min_h(64.0)
+        .px(8.0)
+        .py(6.0)
+        .radius(6.0)
+        .fill(p.ink.alpha(if p.dark { 0.08 } else { 0.04 }))
+        .border(0.5, p.hairline)
         .child(
-            text_input(edit, mono(12.0, 450.0))
-                .single_line()
+            text_input(edit, mono(12.0, 450.0).lh(17.0))
                 .key(key.to_string())
-                .label(label.to_string())
+                .label(placeholder.to_string())
                 .w_full()
                 .color(p.text)
                 .placeholder(placeholder.to_string(), p.tertiary)
                 .caret(p.text, p.accent.alpha(0.3))
                 .on_edit(of)
-                .on_submit(submit),
+                .on_submit(move |st: &mut State, _| {
+                    of(st).insert("\n");
+                }),
         )
 }
 
+fn labeled(p: Palette, label: &str, child: El) -> El {
+    col()
+        .w_full()
+        .gap(4.0)
+        .child(text(label.to_string()).font(font(11.5, 600.0)).color(p.secondary))
+        .child(child)
+}
+
 fn ago(unix: u64) -> String {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     match now.saturating_sub(unix) {
         0..60 => "just now".into(),
         s @ 60..3600 => format!("{} min ago", s / 60),
@@ -467,406 +566,445 @@ fn memory(kib: u64) -> String {
     }
 }
 
-fn plural(n: u64, one: &str, many: &str) -> String {
-    if n == 1 {
-        format!("1 {one}")
-    } else {
-        format!("{n} {many}")
-    }
+fn plural(count: u64, one: &str, many: &str) -> String {
+    if count == 1 { format!("1 {one}") } else { format!("{count} {many}") }
 }
 
 // MARK: servers
 
-fn add_server(s: &mut Panel, tx: &mut Tx) {
-    let result = setup::add_server(&s.name_edit.text, &s.command_edit.text);
-    if result.is_ok() {
-        s.adding = false;
-        s.name_edit = TextEdit::new("");
-        s.command_edit = TextEdit::new("");
+fn state_of(p: Palette, running_hub: bool, srv: &Value) -> (String, Color) {
+    match s(srv, &["state"]) {
+        "disabled" => ("Off".into(), p.tertiary),
+        _ if !running_hub => ("Hub off".into(), p.tertiary),
+        "running" => ("Running".into(), p.green),
+        "starting" => ("Starting".into(), p.orange),
+        "backoff" => ("Restarting".into(), p.orange),
+        "failed" => ("Failed".into(), p.red),
+        "stopped" => ("Idle".into(), p.secondary),
+        other => (other.to_string(), p.secondary),
     }
-    report(s, tx, result);
 }
 
-fn add_form(p: Palette, s: &Panel) -> El {
-    col()
-        .key("add-form")
-        .w_full()
-        .padding(12.0)
-        .gap(8.0)
-        .radius(12.0)
-        .continuous_corners()
-        .fill(p.group)
-        .border(0.5, p.hairline)
-        .transition(Transition::opacity().combined(Transition::scale(0.98)))
-        .child(text("Add a server").font(font(13.0, 600.0)).color(p.text))
-        .child(field(p, &s.name_edit, "add-name", "Name", "name, e.g. sentry", |s| &mut s.name_edit, add_server))
-        .child(field(
-            p,
-            &s.command_edit,
-            "add-command",
-            "Command",
-            "command, e.g. npx -y @sentry/mcp-server",
-            |s| &mut s.command_edit,
-            add_server,
-        ))
+fn server_row(p: Palette, st: &State, srv: &Value) -> El {
+    let name = s(srv, &["name"]).to_string();
+    let hub_running = b(&st.snap, &["status", "running"]);
+    let (state, color) = state_of(p, hub_running, srv);
+    let enabled = b(srv, &["enabled"]);
+    let running = n(srv, &["pid"]) > 0;
+    let mut meta = Vec::new();
+    if running {
+        if n(srv, &["memoryKiB"]) > 0 {
+            meta.push(memory(n(srv, &["memoryKiB"])));
+        }
+        meta.push(plural(n(srv, &["sessions"]), "session", "sessions"));
+    }
+    match srv.get("tools").and_then(Value::as_u64) {
+        Some(t) => meta.push(plural(t, "tool", "tools")),
+        None if enabled => meta.push("tools not known yet".into()),
+        None => {}
+    }
+    if let Some(k) = srv.get("skills").and_then(Value::as_u64).filter(|k| *k > 0) {
+        meta.push(plural(k, "skill", "skills"));
+    }
+    if n(srv, &["lastCall"]) > 0 {
+        meta.push(format!("used {}", ago(n(srv, &["lastCall"]))));
+    }
+    let mut info = col()
+        .grow(1.0)
+        .shrink()
+        .gap(2.0)
         .child(
-            text("Starts on the first call and is shared by every session. Set env vars in servers.json.")
-                .w_full()
-                .wrap()
-                .font(font(11.5, 450.0).lh(14.5))
-                .color(p.secondary),
+            row()
+                .gap(6.0)
+                .center_y()
+                .child(text(name.clone()).font(font(13.0, 600.0)).color(if enabled { p.text } else { p.secondary }))
+                .child(live_dot(color, n(srv, &["inFlight"]) > 0))
+                .child(text(state).font(font(11.0, 600.0)).color(color)),
         )
+        .child(text(meta.join(" · ")).font(font(11.5, 450.0).features("tnum")).color(p.secondary).wrap());
+    let command = s(srv, &["command"]).to_string();
+    info = info.child(text(command.clone()).font(mono(10.5, 450.0)).color(p.tertiary).truncate().help(command));
+    let err = s(srv, &["lastError"]);
+    if !err.is_empty() && s(srv, &["state"]) != "running" {
+        info = info.child(text(err.to_string()).w_full().wrap().max_lines(2).font(font(11.0, 500.0).lh(14.0)).color(p.red));
+    }
+
+    let trailing = if st.removing.as_deref() == Some(name.as_str()) {
+        let gone = name.clone();
+        row()
+            .gap(6.0)
+            .center_y()
+            .child(text(format!("Remove {name}?")).font(font(12.0, 500.0)).color(p.secondary))
+            .child(button(p, "Keep", false).on_press(|st: &mut State| st.removing = None))
+            .child(danger_button(p, "Remove").on_press(move |st: &mut State| {
+                st.removing = None;
+                act(st, &format!("remove-{gone}"), args(&["servers", "remove", &gone]));
+            }))
+    } else {
+        let (edit, ask, flip, restart) = (name.clone(), name.clone(), name.clone(), name.clone());
+        let mut r = row().gap(4.0).center_y();
+        if running {
+            r = r.child(
+                glyph_button(p, format!("restart-{name}"), &glyphs::POWER, format!("Restart {name}"))
+                    .on_press(move |st: &mut State| act(st, &format!("restart-{restart}"), args(&["servers", "restart", &restart]))),
+            );
+        }
+        r = r
+            .child(match st.busy.contains(&format!("edit-{name}")) {
+                true => spinner(p, 16.0),
+                false => glyph_button(p, format!("edit-{name}"), &glyphs::GEAR, format!("Edit {name}"))
+                    .on_press(move |st: &mut State| start_edit(st, edit.clone())),
+            })
+            .child(
+                glyph_button(p, format!("remove-{name}"), &glyphs::TRASH, format!("Remove {name}"))
+                    .on_press(move |st: &mut State| st.removing = Some(ask.clone())),
+            )
+            .child(el().w(6.0))
+            .child(
+                switch(p, enabled)
+                    .key(format!("enable-{name}"))
+                    .label(format!("Turn {name} on or off"))
+                    .on_press(move |st: &mut State| {
+                        let verb = if enabled { "disable" } else { "enable" };
+                        act(st, &format!("enable-{flip}"), args(&["servers", verb, &flip]));
+                    }),
+            );
+        r
+    };
+    let mut card = col().w_full().child(
+        row()
+            .key(format!("server-{name}"))
+            .w_full()
+            .px(14.0)
+            .py(10.0)
+            .gap(12.0)
+            .center_y()
+            .child(tile(&glyphs::SERVER, hue_of(&name), if enabled { 0.13 } else { 0.0 }, 30.0))
+            .child(info)
+            .child(trailing),
+    );
+    if let Some(e) = st.editing.as_ref().filter(|e| e.name == name) {
+        card = card.child(edit_form(p, st, e));
+    }
+    card
+}
+
+fn edit_form(p: Palette, st: &State, e: &Editing) -> El {
+    let save_key = format!("save-{}", e.name);
+    col()
+        .key(format!("edit-form-{}", e.name))
+        .w_full()
+        .px(14.0)
+        .pb(14.0)
+        .pl(56.0)
+        .gap(10.0)
+        .transition(Transition::opacity())
+        .child(labeled(p, "Command", field(p, &e.command, "edit-command", "command and arguments", |st| &mut st.editing.as_mut().unwrap().command, None)))
+        .child(labeled(p, "Environment (one KEY=VALUE per line)", area(p, &e.env, "edit-env", "API_KEY=...", |st| &mut st.editing.as_mut().unwrap().env)))
+        .child(labeled(p, "Stop after idle (seconds)", row().w(160.0).child(field(p, &e.idle, "edit-idle", "600", |st| &mut st.editing.as_mut().unwrap().idle, None))))
         .child(
             row()
                 .w_full()
                 .gap(8.0)
                 .child(spacer())
-                .child(button(p, "Cancel", false).on_press(|s: &mut Panel| s.adding = false))
-                .child(button(p, "Add Server", true).on_press_tx(add_server)),
+                .child(button(p, "Cancel", false).on_press(|st: &mut State| st.editing = None))
+                .child(busy_button(p, st, &save_key, "Save", true).map_or_else(|| spinner(p, 16.0), |b| b.on_press_tx(save_edit))),
         )
 }
 
-/// What a server is doing, in a word, and its color.
-fn state_of(p: Palette, s: &Panel, enabled: bool, live: Option<&watch::ServerRow>) -> (String, Color) {
-    if !enabled {
-        return ("Off".into(), p.tertiary);
-    }
-    if !s.hub.running {
-        return ("Hub off".into(), p.tertiary);
-    }
-    match live.map(|l| l.state.as_str()) {
-        Some("running") => ("Running".into(), p.green),
-        Some("starting") => ("Starting".into(), p.orange),
-        Some("backoff") => ("Restarting".into(), p.orange),
-        Some("failed") => ("Failed".into(), p.red),
-        Some("stopped") => ("Idle".into(), p.secondary),
-        Some(other) => (other.to_string(), p.secondary),
-        None => ("Not loaded".into(), p.secondary),
-    }
-}
-
-fn server_row(p: Palette, s: &Panel, spec: &mcp_hub::registry::ServerSpec) -> El {
-    let live = s.hub.server(&spec.name);
-    let (state, color) = state_of(p, s, spec.enabled, live);
-    let running = live.is_some_and(|l| l.pid.is_some());
-    let busy = live.is_some_and(|l| l.in_flight > 0);
-
-    let mut meta = Vec::new();
-    if let Some(l) = live {
-        if let Some(kib) = l.rss_kib.filter(|_| running) {
-            meta.push(memory(kib));
-        }
-        if running {
-            meta.push(plural(l.sessions, "session", "sessions"));
-        }
-        match l.tools {
-            Some(n) => meta.push(plural(n, "tool", "tools")),
-            None if spec.enabled => meta.push("tools not known yet".into()),
-            None => {}
-        }
-        if let Some(t) = l.last_call {
-            meta.push(format!("used {}", ago(t)));
-        }
-    }
-
-    let title = row()
-        .gap(6.0)
-        .center_y()
-        .child(
-            text(spec.name.clone())
-                .font(font(13.0, 600.0))
-                .color(if spec.enabled { p.text } else { p.secondary })
-                .truncate(),
-        )
-        .child(
-            row()
-                .key("state")
-                .gap(3.0)
-                .center_y()
-                .child(live_dot(color, busy))
-                .child(text(state).font(font(11.0, 600.0)).color(color)),
-        );
-    let mut info = col().grow(1.0).shrink().gap(2.0).child(title);
-    if !meta.is_empty() {
-        info = info.child(
-            text(meta.join(" · "))
-                .font(font(11.5, 450.0).features("tnum"))
-                .color(p.secondary)
-                .truncate(),
-        );
-    }
-    let command = spec.command_line();
-    info = info.child(
-        text(command.clone())
-            .font(mono(10.5, 450.0))
-            .color(p.tertiary)
-            .truncate()
-            .help(command),
-    );
-    if let Some(err) = live
-        .filter(|l| l.state != "running")
-        .and_then(|l| l.last_error.clone())
-    {
-        info = info.child(
-            text(err.clone())
-                .w_full()
-                .wrap()
-                .max_lines(2)
-                .font(font(11.0, 500.0).lh(14.0))
-                .color(p.red)
-                .help(err),
-        );
-    }
-
-    let name = spec.name.clone();
-    let trailing = if s.removing == Some(Removing::Server(name.clone())) {
-        let gone = name.clone();
-        row()
-            .gap(6.0)
-            .center_y()
-            .child(button(p, "Keep", false).on_press(|s: &mut Panel| s.removing = None))
-            .child(danger_button(p, "Remove").on_press_tx(move |s: &mut Panel, tx| {
-                s.removing = None;
-                let result = setup::remove_server(&gone);
-                report(s, tx, result);
-            }))
-    } else {
-        let on = spec.enabled;
-        let (ask, flip) = (name.clone(), name.clone());
-        row()
-            .gap(8.0)
-            .center_y()
-            .child(
-                glyph_button(p, format!("remove-{name}"), &glyphs::TRASH, format!("Remove {name}"))
-                    .on_press(move |s: &mut Panel| s.removing = Some(Removing::Server(ask.clone()))),
-            )
-            .child(
-                switch(p, on)
-                    .key(format!("enable-{name}"))
-                    .label(format!("Enable {name}"))
-                    .on_press_tx(move |s: &mut Panel, tx| {
-                        let result = setup::set_enabled(&flip, !on).map(|()| {
-                            if on {
-                                format!("Turned off {flip}. Its tools leave every session.")
-                            } else {
-                                format!("Turned on {flip}")
-                            }
-                        });
-                        report(s, tx, result);
-                    }),
-            )
-    };
-
-    row()
-        .key(format!("server-{}", spec.name))
-        .w_full()
-        .px(12.0)
-        .py(9.0)
-        .gap(11.0)
-        .center_y()
-        .transition(Transition::opacity().combined(Transition::scale(0.98)))
-        .child(tile(&glyphs::SERVER, hue_of(&spec.name), if spec.enabled { 0.13 } else { 0.0 }, 28.0))
-        .child(info)
-        .child(trailing)
-}
-
-fn empty_servers(p: Palette) -> El {
+fn add_form(p: Palette, st: &State) -> El {
     col()
-        .key("empty")
+        .key("add-form")
         .w_full()
-        .padding(18.0)
-        .gap(6.0)
-        .center()
-        .radius(12.0)
-        .continuous_corners()
+        .padding(16.0)
+        .gap(10.0)
+        .radius(10.0)
         .fill(p.group)
         .border(0.5, p.hairline)
-        .child(icon(&glyphs::HUB, 30.0).color(p.tertiary))
-        .child(text("No servers yet").font(font(13.0, 600.0)).color(p.text))
+        .transition(Transition::opacity().combined(Transition::scale(0.98)))
+        .child(text("Add an MCP server").font(font(13.0, 650.0)).color(p.text))
+        .child(note(p, "It starts the first time an agent calls it, and every session shares the one process."))
+        .child(labeled(p, "Name", field(p, &st.add_name, "add-name", "sentry", |st| &mut st.add_name, None)))
+        .child(labeled(p, "Command", field(p, &st.add_command, "add-command", "npx -y @sentry/mcp-server", |st| &mut st.add_command, Some(add_server))))
+        .child(labeled(p, "Environment (optional, one KEY=VALUE per line)", area(p, &st.add_env, "add-env", "SENTRY_ACCESS_TOKEN=...", |st| &mut st.add_env)))
         .child(
-            text("Import the ones Claude Code runs, or add one. Every agent session shares each server.")
+            row()
                 .w_full()
-                .wrap()
-                .align(Align::Center)
-                .font(font(12.0, 450.0).lh(16.0))
-                .color(p.secondary),
+                .gap(8.0)
+                .child(spacer())
+                .child(button(p, "Cancel", false).on_press(|st: &mut State| st.adding = false))
+                .child(busy_button(p, st, "add-server", "Add Server", true).map_or_else(|| spinner(p, 16.0), |b| b.on_press_tx(add_server))),
         )
 }
 
-fn servers_section(p: Palette, s: &Panel) -> El {
-    let accessory = row()
-        .gap(6.0)
-        .center_y()
-        .child(if s.reg.servers.is_empty() {
-            el()
-        } else {
-            count_badge(p, s.reg.servers.len())
-        })
-        .child(if s.adding {
-            el()
-        } else {
-            add_link(p, "add-server", "Add").on_press(|s: &mut Panel| {
-                s.adding = true;
-                s.removing = None;
-            })
-        });
-    let mut out = col()
-        .key("servers")
-        .w_full()
-        .gap(7.0)
-        .child(section(p, "Servers", accessory));
-    if s.adding {
-        out = out.child(add_form(p, s));
+fn servers_page(p: Palette, st: &State) -> El {
+    let servers = list(&st.snap, &["servers", "servers"]);
+    let mut page = col().w_full().gap(14.0);
+    if st.adding {
+        page = page.child(add_form(p, st));
     }
-    if let Some(e) = &s.reg.error {
-        out = out.child(notice(p, "servers.json", e));
-    }
-    if s.reg.servers.is_empty() {
-        if !s.adding {
-            out = out.child(empty_servers(p));
+    if servers.is_empty() {
+        if !st.adding {
+            page = page.child(empty_card(
+                p,
+                &glyphs::HUB,
+                "No servers yet",
+                "Add one, or import the servers Claude Code runs from Setup. Every agent session then shares one copy of each.",
+            ));
         }
     } else {
-        out = out.child(group(
-            p,
-            s.reg.servers.iter().map(|spec| server_row(p, s, spec)).collect(),
-            51.0,
-        ));
+        page = page.child(group(p, servers.iter().map(|srv| server_row(p, st, srv)).collect(), 56.0));
     }
-    for (name, why) in s.hub.skipped.iter().filter(|(n, _)| n != "skills") {
-        out = out.child(notice(p, name, why));
+    for sk in list(&st.snap, &["servers", "skipped"]) {
+        page = page.child(warning(p, &format!("{}: {}", s(sk, &["name"]), s(sk, &["reason"]))));
     }
-    out
+    page
 }
 
-fn notice(p: Palette, name: &str, why: &str) -> El {
+fn warning(p: Palette, t: &str) -> El {
     row()
-        .key(format!("notice-{name}"))
         .w_full()
-        .px(10.0)
-        .py(7.0)
-        .gap(7.0)
-        .radius(9.0)
+        .px(12.0)
+        .py(8.0)
+        .gap(8.0)
+        .radius(8.0)
         .fill(p.orange.alpha(if p.dark { 0.14 } else { 0.1 }))
         .child(icon(&glyphs::ALERT, 14.0).color(p.orange))
-        .child(
-            text(format!("{name}: {why}"))
-                .grow(1.0)
-                .shrink()
-                .wrap()
-                .font(font(11.5, 500.0).lh(14.5))
-                .color(p.text),
-        )
+        .child(text(t.to_string()).grow(1.0).shrink().wrap().font(font(12.0, 500.0).lh(15.0)).color(p.text))
 }
 
 // MARK: skills
 
-fn add_skills(s: &mut Panel, tx: &mut Tx) {
-    let result = setup::add_skill_dir(&s.skills_edit.text);
-    if result.is_ok() {
-        s.adding_skills = false;
-        s.skills_edit = TextEdit::new("");
-    }
-    report(s, tx, result);
-}
+fn skills_page(p: Palette, st: &State) -> El {
+    let skills = &st.snap["skills"];
+    let mut page = col().w_full().gap(18.0);
 
-fn skills_section(p: Palette, s: &Panel) -> El {
-    let accessory = if s.adding_skills {
-        el()
-    } else {
-        add_link(p, "add-skills", "Add Folder").on_press(|s: &mut Panel| {
-            s.adding_skills = true;
-            s.removing = None;
-        })
-    };
-    let mut rows: Vec<El> = s
-        .reg
-        .skills
-        .iter()
-        .map(|d| {
-            let (detail, color) = match d.skills {
-                None => ("Folder not found".to_string(), p.red),
-                Some(n) => (plural(n as u64, "skill", "skills"), p.secondary),
-            };
-            let entry = d.entry.clone();
-            let trailing = if s.removing == Some(Removing::Skills(entry.clone())) {
-                let gone = entry.clone();
-                row()
-                    .gap(6.0)
-                    .center_y()
-                    .child(button(p, "Keep", false).on_press(|s: &mut Panel| s.removing = None))
-                    .child(danger_button(p, "Remove").on_press_tx(move |s: &mut Panel, tx| {
-                        s.removing = None;
-                        let result = setup::remove_skill_dir(&gone);
-                        report(s, tx, result);
-                    }))
-            } else {
-                let ask = entry.clone();
-                glyph_button(p, format!("remove-skills-{entry}"), &glyphs::TRASH, format!("Remove {entry}"))
-                    .on_press(move |s: &mut Panel| s.removing = Some(Removing::Skills(ask.clone())))
-            };
+    // Install
+    let mut install = col().w_full().gap(10.0).child(section(p, "Install skills", el()));
+    let find_btn = busy_button(p, st, "preview", "Find Skills", true).map_or_else(|| spinner(p, 16.0), |b| b.on_press_tx(find_skills));
+    install = install
+        .child(note(p, "From a GitHub repo (owner/repo), any git URL, or a folder on this Mac. Skills install where npx skills puts them, for Claude Code, Codex and every agent through the hub."))
+        .child(
             row()
-                .key(format!("skills-{entry}"))
                 .w_full()
-                .px(12.0)
+                .gap(8.0)
+                .center_y()
+                .child(el().grow(1.0).child(field(p, &st.source, "skill-source", "owner/repo", |st| &mut st.source, Some(find_skills))))
+                .child(find_btn),
+        );
+    if let Some(preview) = &st.preview {
+        let found = list(preview, &["found"]);
+        let rows: Vec<El> = found
+            .iter()
+            .map(|f| {
+                let name = s(f, &["name"]).to_string();
+                let installed = b(f, &["installed"]);
+                let on = st.picked.contains(&name);
+                let toggle = name.clone();
+                let mut info = col()
+                    .grow(1.0)
+                    .shrink()
+                    .gap(2.0)
+                    .child(row().gap(6.0).center_y().child(text(name.clone()).font(font(13.0, 600.0)).color(p.text)).child(if installed { chip(p, "Installed", p.green) } else { el() }))
+                    .child(text(s(f, &["description"]).to_string()).w_full().wrap().max_lines(3).font(font(11.5, 450.0).lh(15.0)).color(p.secondary));
+                let scripts: Vec<&str> = list(f, &["scripts"]).iter().filter_map(Value::as_str).collect();
+                if !scripts.is_empty() {
+                    info = info.child(text(format!("Includes scripts your agent may run: {}", scripts.join(", "))).w_full().wrap().font(font(11.0, 500.0)).color(p.orange));
+                }
+                row()
+                    .key(format!("found-{name}"))
+                    .w_full()
+                    .px(14.0)
+                    .py(10.0)
+                    .gap(12.0)
+                    .center_y()
+                    .child(tile(&glyphs::BOOK, 285.0, 0.13, 28.0))
+                    .child(info)
+                    .child(switch(p, on).label(format!("Install {name}")).on_press(move |st: &mut State| {
+                        if !st.picked.remove(&toggle) {
+                            st.picked.insert(toggle.clone());
+                        }
+                    }))
+            })
+            .collect();
+        install = install.child(group(p, rows, 54.0));
+        let count = st.picked.len();
+        let label = if count == 1 { "Install 1 Skill".to_string() } else { format!("Install {count} Skills") };
+        let mut actions = row().w_full().gap(8.0).child(spacer()).child(button(p, "Cancel", false).on_press(|st: &mut State| st.preview = None));
+        if count > 0 {
+            actions = actions.child(busy_button(p, st, "install", &label, true).map_or_else(|| spinner(p, 16.0), |b| b.on_press_tx(install_picked)));
+        }
+        install = install.child(actions);
+    }
+    page = page.child(install);
+
+    // Installed
+    let installed = list(skills, &["installed"]);
+    let update_all = if installed.iter().any(|i| s(i, &["kind"]) == "source") {
+        busy_button(p, st, "update-all", "Update All", false).map_or_else(|| spinner(p, 16.0), |b| b.on_press(|st: &mut State| act_update(st, None)))
+    } else {
+        el()
+    };
+    let mut inst = col().w_full().gap(10.0).child(section(p, "Installed", update_all));
+    if installed.is_empty() {
+        inst = inst.child(note(p, "No skills installed yet."));
+    } else {
+        inst = inst.child(group(p, installed.iter().map(|i| installed_row(p, st, i)).collect(), 54.0));
+    }
+    page = page.child(inst);
+
+    // From servers
+    let server_skills: Vec<&Value> = list(skills, &["skills"]).iter().filter(|k| s(k, &["source"]) == "server").collect();
+    if !server_skills.is_empty() {
+        let rows: Vec<El> = server_skills
+            .iter()
+            .map(|k| {
+                let id = s(k, &["id"]).to_string();
+                let on = b(k, &["enabled"]);
+                let flip = id.clone();
+                row()
+                    .key(format!("server-skill-{id}"))
+                    .w_full()
+                    .px(14.0)
+                    .py(10.0)
+                    .gap(12.0)
+                    .center_y()
+                    .child(tile(&glyphs::SERVER, hue_of(s(k, &["server"])), 0.13, 28.0))
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .shrink()
+                            .gap(2.0)
+                            .child(row().gap(6.0).center_y().child(text(s(k, &["name"]).to_string()).font(font(13.0, 600.0)).color(p.text)).child(chip(p, s(k, &["server"]), p.secondary)))
+                            .child(text(s(k, &["description"]).to_string()).w_full().wrap().max_lines(2).font(font(11.5, 450.0).lh(15.0)).color(p.secondary)),
+                    )
+                    .child(switch(p, on).label(format!("Serve {id}")).on_press(move |st: &mut State| {
+                        let verb = if on { "disable" } else { "enable" };
+                        act(st, &format!("skill-{flip}"), args(&["skills", verb, &flip]));
+                    }))
+            })
+            .collect();
+        page = page.child(
+            col()
+                .w_full()
+                .gap(10.0)
+                .child(section(p, "From your MCP servers", el()))
+                .child(note(p, "Skills your servers offer over MCP. The hub passes them through to every agent; turn off any you don't want."))
+                .child(group(p, rows, 54.0)),
+        );
+    }
+
+    // Folders
+    let mut rows: Vec<El> = list(skills, &["folders"])
+        .iter()
+        .map(|f| {
+            let path = s(f, &["path"]).to_string();
+            let detail = if b(f, &["exists"]) { plural(n(f, &["skills"]), "skill", "skills") } else { "Folder not found".into() };
+            let gone = path.clone();
+            row()
+                .key(format!("folder-{path}"))
+                .w_full()
+                .px(14.0)
                 .py(8.0)
-                .gap(11.0)
+                .gap(12.0)
                 .center_y()
                 .child(tile(&glyphs::FOLDER, 220.0, 0.12, 26.0))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .shrink()
-                        .gap(1.0)
-                        .child(text(entry.clone()).font(mono(12.0, 500.0)).color(p.text).truncate_head())
-                        .child(text(detail).font(font(11.5, 450.0)).color(color)),
-                )
-                .child(trailing)
+                .child(col().grow(1.0).shrink().gap(1.0).child(text(path.clone()).font(mono(12.0, 500.0)).color(p.text).truncate_head()).child(text(detail).font(font(11.5, 450.0)).color(p.secondary)))
+                .child(glyph_button(p, format!("remove-folder-{path}"), &glyphs::TRASH, format!("Stop serving {path}")).on_press(move |st: &mut State| {
+                    act(st, &format!("folder-{gone}"), args(&["skills", "folders", "remove", &gone]));
+                }))
         })
         .collect();
-    if s.adding_skills {
-        rows.push(
-            col()
-                .key("skills-form")
-                .w_full()
-                .padding(12.0)
-                .gap(8.0)
-                .child(field(
-                    p,
-                    &s.skills_edit,
-                    "skills-path",
-                    "Skills folder",
-                    "folder of skill folders, e.g. ~/skills",
-                    |s| &mut s.skills_edit,
-                    add_skills,
-                ))
-                .child(
-                    row()
-                        .w_full()
-                        .gap(8.0)
-                        .child(spacer())
-                        .child(button(p, "Cancel", false).on_press(|s: &mut Panel| s.adding_skills = false))
-                        .child(button(p, "Add Folder", true).on_press_tx(add_skills)),
-                ),
-        );
+    rows.push(
+        row()
+            .w_full()
+            .px(14.0)
+            .py(10.0)
+            .gap(8.0)
+            .center_y()
+            .child(el().grow(1.0).child(field(p, &st.folder, "folder-path", "~/path/to/skills", |st| &mut st.folder, Some(add_folder))))
+            .child(busy_button(p, st, "add-folder", "Add Folder", false).map_or_else(|| spinner(p, 16.0), |b| b.on_press_tx(add_folder))),
+    );
+    page.child(
+        col()
+            .w_full()
+            .gap(10.0)
+            .child(section(p, "Skill folders the hub serves", el()))
+            .child(note(p, "Folders of skill folders (each with a SKILL.md), served to every agent over MCP."))
+            .child(group(p, rows, 52.0)),
+    )
+}
+
+fn act_update(st: &mut State, name: Option<String>) {
+    let (key, mut argv) = match &name {
+        Some(n) => (format!("update-{n}"), args(&["skills", "update", n])),
+        None => ("update-all".to_string(), args(&["skills", "update"])),
+    };
+    argv.shrink_to_fit();
+    run(st, &key, argv, |st, tx, r| match r {
+        Ok(v) => {
+            let results = list(&v, &["results"]);
+            let updated: Vec<&str> = results.iter().filter(|r| s(r, &["status"]) == "updated").map(|r| s(r, &["name"])).collect();
+            let msg = if updated.is_empty() { "Everything is up to date".to_string() } else { format!("Updated {}", updated.join(", ")) };
+            toast(st, tx, msg, false);
+        }
+        Err(e) => toast(st, tx, e, true),
+    });
+}
+
+fn installed_row(p: Palette, st: &State, i: &Value) -> El {
+    let name = s(i, &["name"]).to_string();
+    let agents: Vec<&str> = list(i, &["agents"]).iter().filter_map(Value::as_str).collect();
+    let claude = agents.contains(&"claude-code");
+    let hub = agents.contains(&"hub");
+    let kind = s(i, &["kind"]);
+    let from = match kind {
+        "source" => s(i, &["source"]).to_string(),
+        "app" => "bundled with an app".to_string(),
+        _ => "added by hand".to_string(),
+    };
+    let agent_toggle = |label: &'static str, on: bool, flag: &'static str| {
+        let target = name.clone();
+        row()
+            .gap(6.0)
+            .center_y()
+            .child(text(label).font(font(11.5, 560.0)).color(p.secondary))
+            .child(switch(p, on).label(format!("{label} for {target}")).on_press(move |st: &mut State| {
+                let value = if on { "off" } else { "on" };
+                act(st, &format!("set-{target}-{flag}"), args(&["skills", "set", &target, &format!("--{flag}"), value]));
+            }))
+    };
+    let mut trailing = row().gap(12.0).center_y().child(agent_toggle("Claude Code", claude, "claude-code")).child(agent_toggle("Hub", hub, "hub"));
+    if kind == "source" {
+        let (up, rm) = (name.clone(), name.clone());
+        trailing = trailing
+            .child(match st.busy.contains(&format!("update-{name}")) {
+                true => spinner(p, 16.0),
+                false => glyph_button(p, format!("update-{name}"), &glyphs::IMPORT, format!("Update {name}")).on_press(move |st: &mut State| act_update(st, Some(up.clone()))),
+            })
+            .child(
+                glyph_button(p, format!("uninstall-{name}"), &glyphs::TRASH, format!("Uninstall {name}"))
+                    .on_press(move |st: &mut State| act(st, &format!("uninstall-{rm}"), args(&["skills", "remove", &rm, "-y"]))),
+            );
     }
-    let mut out = col()
-        .key("skills")
+    row()
+        .key(format!("installed-{name}"))
         .w_full()
-        .gap(7.0)
-        .child(section(p, "Skills", accessory));
-    if rows.is_empty() {
-        out = out.child(
-            text("Add a folder of skills (each a folder with a SKILL.md) to serve them to every agent.")
-                .w_full()
-                .wrap()
-                .px(4.0)
-                .font(font(11.5, 450.0).lh(14.5))
-                .color(p.tertiary),
-        );
-    } else {
-        out = out.child(group(p, rows, 49.0));
-    }
-    out
+        .px(14.0)
+        .py(10.0)
+        .gap(12.0)
+        .center_y()
+        .child(tile(&glyphs::BOOK, 285.0, 0.13, 28.0))
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .gap(2.0)
+                .child(text(name.clone()).font(font(13.0, 600.0)).color(p.text))
+                .child(text(s(i, &["description"]).to_string()).w_full().wrap().max_lines(2).font(font(11.5, 450.0).lh(15.0)).color(p.secondary))
+                .child(text(from).font(font(11.0, 450.0)).color(p.tertiary).truncate()),
+        )
+        .child(trailing)
 }
 
 // MARK: setup
@@ -874,580 +1012,470 @@ fn skills_section(p: Palette, s: &Panel) -> El {
 fn setup_row(p: Palette, (glyph, hue, chroma): (&'static Icon, f32, f32), title: &str, detail: &str, trailing: El) -> El {
     row()
         .w_full()
-        .px(12.0)
-        .py(9.0)
-        .gap(11.0)
-        .center_y()
-        .child(tile(glyph, hue, chroma, 26.0))
-        .child(
-            col()
-                .grow(1.0)
-                .shrink()
-                .gap(1.0)
-                .child(text(title.to_string()).font(font(13.0, 560.0)).color(p.text))
-                .child(
-                    text(detail.to_string())
-                        .w_full()
-                        .wrap()
-                        .font(font(11.5, 450.0).lh(14.5))
-                        .color(p.secondary),
-                ),
-        )
-        .child(trailing)
-}
-
-fn setup_list(p: Palette, s: &Panel) -> El {
-    let busy = |job: Job| s.busy == Some(job);
-    let mut rows = Vec::new();
-    if s.claude_code {
-        let import = if busy(Job::Import) {
-            spinner(p, 16.0)
-        } else {
-            button(p, "Import", s.reg.servers.is_empty())
-                .on_press(|s: &mut Panel| act(s, Job::Import, setup::import_from_claude))
-        };
-        rows.push(setup_row(
-            p,
-            (&glyphs::IMPORT, 290.0, 0.14),
-            "Import from Claude Code",
-            "Copies its stdio servers here. Claude Code's settings aren't changed.",
-            import,
-        ));
-        let (detail, trailing) = match (s.claude, busy(Job::Claude)) {
-            (_, true) => ("Adding mcp-hub to Claude Code", spinner(p, 16.0)),
-            (None, _) => ("Checking…", spinner(p, 16.0)),
-            (Some(Some(true)), _) => ("Every session gets one shared server", done_mark(p, "Added")),
-            (Some(_), _) => (
-                "Adds mcp-hub for all your projects",
-                button(p, "Add", true).on_press(|s: &mut Panel| act(s, Job::Claude, setup::add_to_claude)),
-            ),
-        };
-        rows.push(setup_row(p, (&glyphs::TERMINAL, 45.0, 0.14), "Claude Code", detail, trailing));
-    }
-    rows.push(setup_row(
-        p,
-        (&glyphs::BRACES, 250.0, 0.02),
-        "Other agents",
-        "Any stdio MCP client: run mcp-hub with no arguments",
-        button(p, "Copy Path", false).on_press_tx(|s: &mut Panel, tx| {
-            let result = match setup::hub_binary() {
-                Some(bin) => setup::copy_to_clipboard(&bin.display().to_string())
-                    .map(|()| "Copied the mcp-hub path for your agent's MCP config".to_string()),
-                None => Err("Can't find the mcp-hub binary".into()),
-            };
-            report(s, tx, result);
-        }),
-    ));
-    let keep = if busy(Job::LaunchAgent) {
-        spinner(p, 16.0)
-    } else {
-        let on = s.launch_agent;
-        switch(p, on)
-            .label("Keep the hub running")
-            .on_press(move |s: &mut Panel| {
-                if on {
-                    act(s, Job::LaunchAgent, || setup::set_launch_agent(false))
-                } else {
-                    act(s, Job::LaunchAgent, || setup::set_launch_agent(true))
-                }
-            })
-    };
-    rows.push(setup_row(
-        p,
-        (&glyphs::POWER, 150.0, 0.15),
-        "Keep the hub running",
-        if s.launch_agent {
-            "Starts at login, restarts if it stops"
-        } else {
-            "Off: agents start it on demand"
-        },
-        keep,
-    ));
-    #[cfg(target_os = "macos")]
-    if let Some(on) = s.login {
-        let trailing = if busy(Job::Login) {
-            spinner(p, 16.0)
-        } else {
-            switch(p, on).label("Open at login").on_press(move |s: &mut Panel| {
-                if on {
-                    act(s, Job::Login, || login_item::set(false))
-                } else {
-                    act(s, Job::Login, || login_item::set(true))
-                }
-            })
-        };
-        rows.push(setup_row(
-            p,
-            (&glyphs::LOGIN, 210.0, 0.03),
-            "Open at login",
-            "Keeps this menu bar icon around",
-            trailing,
-        ));
-    }
-    group(p, rows, 49.0)
-}
-
-fn setup_section(p: Palette, s: &Panel) -> El {
-    let steps = s.setup_steps();
-    let (done, total) = (steps.iter().filter(|d| **d).count(), steps.len());
-    let complete = done == total;
-    let open = !complete || s.setup_open;
-    let progress = if complete {
-        row()
-            .key("setup-toggle")
-            .h(20.0)
-            .px(6.0)
-            .gap(4.0)
-            .radius(6.0)
-            .center_y()
-            .hover(p.ink.alpha(0.06))
-            .role("button")
-            .expanded(open)
-            .label(if open { "Hide setup" } else { "Show setup" })
-            .child(icon(&glyphs::CHECK, 13.0).color(p.green))
-            .child(text("All set").font(font(11.5, 600.0)).color(p.secondary))
-            .child(
-                icon(&glyphs::CHEVRON, 12.0)
-                    .color(p.tertiary)
-                    .icon_rotation(if open { 90.0 } else { 0.0 }),
-            )
-            .on_press(|s: &mut Panel| s.setup_open = !s.setup_open)
-    } else {
-        text(format!("{done} of {total} done"))
-            .font(font(11.5, 550.0).features("tnum"))
-            .color(p.tertiary)
-    };
-    let mut out = col()
-        .key("setup")
-        .w_full()
-        .gap(7.0)
-        .child(section(p, "Setup", progress));
-    if open {
-        out = out.child(
-            el().key("setup-list")
-                .w_full()
-                .transition(Transition::opacity().combined(Transition::scale(0.98)))
-                .child(setup_list(p, s)),
-        );
-    }
-    out
-}
-
-// MARK: chrome
-
-fn header(p: Palette, s: &Panel) -> El {
-    let mark = row()
-        .size(36.0, 36.0)
-        .radius(9.5)
-        .continuous_corners()
-        .center()
-        .linear_gradient(
-            160.0,
-            [
-                (0.0, oklch(0.46, 0.09, 275.0)),
-                (1.0, oklch(0.26, 0.07, 285.0)),
-            ],
-        )
-        .border(0.5, Color::WHITE.alpha(0.14))
-        .box_shadow(Shadow::core_animation(0.0, 1.0, 3.0, Color::BLACK.alpha(0.22)))
-        .child(icon(&glyphs::HUB, 24.0).color(Color::WHITE.alpha(0.94)))
-        .a11y_hidden();
-    let running = s.hub.running;
-    let headline = if !running {
-        "Hub is off".to_string()
-    } else {
-        let up = s.hub.running_servers() as u64;
-        let rss: u64 = s
-            .hub
-            .servers
-            .iter()
-            .filter(|r| r.pid.is_some())
-            .filter_map(|r| r.rss_kib)
-            .sum();
-        let sessions = plural(s.hub.sessions, "session", "sessions");
-        if up == 0 {
-            format!("{sessions} · no servers running")
-        } else {
-            format!(
-                "{} ({}) shared by {sessions}",
-                plural(up, "server", "servers"),
-                memory(rss)
-            )
-        }
-    };
-    let pill = {
-        let (color, label) = if running {
-            (p.green, "Live")
-        } else {
-            (p.secondary, "Off")
-        };
-        row()
-            .key("pill")
-            .h(22.0)
-            .pl(5.0)
-            .px(9.0)
-            .gap(4.0)
-            .radius(11.0)
-            .center_y()
-            .fill(color.alpha(if running { 0.14 } else { 0.1 }))
-            .label(if running { "Hub running" } else { "Hub stopped" })
-            .child(live_dot(color, running))
-            .child(text(label).font(font(11.5, 650.0)).color(color))
-    };
-    row()
-        .w_full()
-        .gap(11.0)
-        .center_y()
-        .child(mark)
-        .child(
-            col()
-                .grow(1.0)
-                .shrink()
-                .gap(1.0)
-                .child(
-                    text("mcp-hub")
-                        .font(font(15.0, 680.0))
-                        .color(p.text)
-                        .role("heading")
-                        .level(1),
-                )
-                .child(text(headline).font(font(12.0, 450.0).features("tnum")).color(p.secondary).truncate()),
-        )
-        .child(pill)
-}
-
-fn hub_off(p: Palette, s: &Panel) -> El {
-    let action = if s.busy == Some(Job::StartHub) {
-        spinner(p, 18.0)
-    } else if s.binary {
-        row()
-            .key("start")
-            .h(28.0)
-            .px(14.0)
-            .gap(6.0)
-            .radius(14.0)
-            .center()
-            .fill(p.accent)
-            .hover(Color::WHITE.alpha(0.14))
-            .press(Color::BLACK.alpha(0.1))
-            .press_scale(0.97)
-            .role("button")
-            .label("Start Hub")
-            .child(icon(&glyphs::PLAY, 12.0).color(Color::WHITE))
-            .child(text("Start Hub").font(font(12.5, 620.0)).color(Color::WHITE))
-            .on_press(|s: &mut Panel| act(s, Job::StartHub, setup::start_hub))
-    } else {
-        text("Can't find the mcp-hub binary").font(font(12.0, 500.0)).color(p.red)
-    };
-    row()
-        .key("hub-off")
-        .w_full()
-        .padding(14.0)
+        .px(14.0)
+        .py(10.0)
         .gap(12.0)
         .center_y()
-        .radius(12.0)
-        .continuous_corners()
-        .fill(p.group)
-        .border(0.5, p.hairline)
-        .transition(Transition::opacity().combined(Transition::scale(0.98)))
+        .child(tile(glyph, hue, chroma, 28.0))
         .child(
             col()
                 .grow(1.0)
                 .shrink()
                 .gap(2.0)
-                .child(text("The hub isn't running").font(font(13.0, 600.0)).color(p.text))
+                .child(text(title.to_string()).font(font(13.0, 600.0)).color(p.text))
+                .child(text(detail.to_string()).w_full().wrap().font(font(11.5, 450.0).lh(15.0)).color(p.secondary)),
+        )
+        .child(trailing)
+}
+
+fn setup_page(p: Palette, st: &State) -> El {
+    let status = &st.snap["status"];
+    let running = b(status, &["running"]);
+    let launch_agent = s(status, &["launchAgent"]) == "installed";
+    let mut rows = Vec::new();
+
+    let hub_action = if running {
+        busy_button(p, st, "stop", "Stop", false).map_or_else(|| spinner(p, 16.0), |b| b.on_press(|st: &mut State| act(st, "stop", args(&["stop"]))))
+    } else {
+        busy_button(p, st, "start", "Start", true).map_or_else(|| spinner(p, 16.0), |b| b.on_press(|st: &mut State| act(st, "start", args(&["start"]))))
+    };
+    let hub_detail = if running {
+        format!("{} · pid {} · {}", s(status, &["version"]), n(status, &["pid"]), plural(n(status, &["sessions"]), "session", "sessions"))
+    } else {
+        "Not running. Agents start it when they need it.".to_string()
+    };
+    rows.push(setup_row(p, (&glyphs::HUB, 275.0, 0.1), "The hub", &hub_detail, hub_action));
+    rows.push(setup_row(
+        p,
+        (&glyphs::POWER, 150.0, 0.15),
+        "Keep the hub running",
+        if launch_agent { "Starts at login and restarts if it stops" } else { "Off: agents start it on demand" },
+        if st.busy.contains("launch-agent") {
+            spinner(p, 16.0)
+        } else {
+            switch(p, launch_agent).label("Keep the hub running").on_press(move |st: &mut State| {
+                act(st, "launch-agent", args(&[if launch_agent { "uninstall" } else { "install" }]))
+            })
+        },
+    ));
+    #[cfg(target_os = "macos")]
+    if let Some(on) = st.login {
+        rows.push(setup_row(
+            p,
+            (&glyphs::LOGIN, 210.0, 0.03),
+            "Open this app at login",
+            "Keeps the menu bar icon around",
+            switch(p, on).label("Open at login").on_press(move |st: &mut State| {
+                let me = st.me.clone();
+                thread::spawn(move || {
+                    let r = login_item::set(!on);
+                    me.update(move |st, tx| {
+                        st.login = Some(login_item::status() == login_item::Status::On);
+                        match r {
+                            Ok(m) => toast(st, tx, m, false),
+                            Err(e) => toast(st, tx, e, true),
+                        }
+                    });
+                });
+            }),
+        ));
+    }
+    let mut page = col().w_full().gap(18.0).child(col().w_full().gap(10.0).child(section(p, "Hub", el())).child(group(p, rows, 54.0)));
+
+    // Agents
+    let mut agent_rows = Vec::new();
+    let claude = st.agents.as_ref().and_then(|a| list(a, &["agents"]).iter().find(|x| s(x, &["name"]) == "claude-code").cloned());
+    let claude_row = match (&claude, st.busy.contains("agents") || st.busy.contains("add-claude")) {
+        (_, true) => ("Checking…".to_string(), spinner(p, 16.0)),
+        (None, _) => ("Not checked yet".to_string(), button(p, "Check", false).on_press(check_agents)),
+        (Some(c), _) if !b(c, &["installed"]) => ("Not installed".to_string(), el()),
+        (Some(c), _) if b(c, &["configured"]) => ("Uses the hub in every project".to_string(), chip(p, "Added", p.green)),
+        (Some(_), _) => (
+            "Doesn't use the hub yet".to_string(),
+            button(p, "Add", true).on_press(|st: &mut State| {
+                run(st, "add-claude", args(&["agents", "add", "claude-code"]), |st, tx, r| {
+                    match r {
+                        Ok(v) => toast(st, tx, cli::message(&v, "Added"), false),
+                        Err(e) => toast(st, tx, e, true),
+                    }
+                    check_agents(st);
+                });
+            }),
+        ),
+    };
+    agent_rows.push(setup_row(p, (&glyphs::TERMINAL, 45.0, 0.14), "Claude Code", &claude_row.0, claude_row.1));
+    let command: Vec<String> = st
+        .agents
+        .as_ref()
+        .map(|a| list(a, &["command"]).iter().filter_map(Value::as_str).map(cli::quote).collect())
+        .unwrap_or_else(|| cli::binary().map(|b| vec![b.display().to_string()]).unwrap_or_default());
+    let command = command.join(" ");
+    let copy_cmd = command.clone();
+    agent_rows.push(setup_row(
+        p,
+        (&glyphs::BRACES, 250.0, 0.02),
+        "Any other MCP client",
+        &format!("Add a stdio server that runs {command}"),
+        button(p, "Copy", false).on_press_tx(move |st: &mut State, tx| copy(st, tx, &copy_cmd, "Copied the command for your agent's MCP config")),
+    ));
+    page = page.child(col().w_full().gap(10.0).child(section(p, "Agents", el())).child(group(p, agent_rows, 54.0)));
+
+    // Import
+    let import_btn = busy_button(p, st, "import", "Import", true).map_or_else(|| spinner(p, 16.0), |b| {
+        b.on_press(|st: &mut State| {
+            run(st, "import", args(&["import"]), |st, tx, r| match r {
+                Ok(v) => {
+                    let added = n(&v, &["added"]);
+                    toast(st, tx, if added == 0 { "Nothing new to import".to_string() } else { format!("Imported {}", plural(added, "server", "servers")) }, false);
+                    st.import = Some(v);
+                }
+                Err(e) => toast(st, tx, e, true),
+            })
+        })
+    });
+    let mut import = col()
+        .w_full()
+        .gap(10.0)
+        .child(section(p, "Import from Claude Code", el()))
+        .child(group(p, vec![setup_row(p, (&glyphs::IMPORT, 290.0, 0.14), "Copy Claude Code's servers here", "Reads ~/.claude.json and never changes it. Servers that can't be shared yet (porthole, glab) stay in Claude Code.", import_btn)], 54.0));
+    if let Some(plan) = &st.import {
+        let commands: Vec<&str> = list(plan, &["commands"]).iter().filter_map(Value::as_str).collect();
+        if !commands.is_empty() {
+            let all = commands.join("\n");
+            import = import
+                .child(note(p, "To switch Claude Code over, run these in a terminal (back up ~/.claude.json first):"))
                 .child(
-                    text("Agents start it on demand. Start it now to see your servers live.")
+                    col()
                         .w_full()
-                        .wrap()
-                        .font(font(11.5, 450.0).lh(14.5))
-                        .color(p.secondary),
+                        .padding(12.0)
+                        .gap(8.0)
+                        .radius(8.0)
+                        .fill(p.group)
+                        .border(0.5, p.hairline)
+                        .child(text(all.clone()).w_full().wrap().selectable(true).font(mono(11.5, 450.0).lh(17.0)).color(p.text))
+                        .child(row().w_full().child(spacer()).child(button(p, "Copy Commands", false).on_press_tx(move |st: &mut State, tx| copy(st, tx, &all, "Copied the commands")))),
+                );
+        }
+    }
+    page = page.child(import);
+
+    // Files
+    let config = s(status, &["config"]).to_string();
+    let log = s(status, &["log"]).to_string();
+    let (c2, l2) = (config.clone(), log.clone());
+    page.child(
+        col().w_full().gap(10.0).child(section(p, "Files", el())).child(group(
+            p,
+            vec![
+                setup_row(p, (&glyphs::BRACES, 200.0, 0.1), "Config", &config, button(p, "Open", false).on_press_tx(move |st: &mut State, tx| {
+                    if let Err(e) = cli::open(&c2, false) {
+                        toast(st, tx, e, true)
+                    }
+                })),
+                setup_row(p, (&glyphs::DOC, 30.0, 0.05), "Hub log", &log, button(p, "Open", false).on_press_tx(move |st: &mut State, tx| {
+                    if let Err(e) = cli::open(&l2, true) {
+                        toast(st, tx, e, true)
+                    }
+                })),
+            ],
+            54.0,
+        )),
+    )
+}
+
+// MARK: chrome
+
+fn sidebar(p: Palette, st: &State) -> El {
+    let status = &st.snap["status"];
+    let running = b(status, &["running"]);
+    let item = |tab: Tab, label: &'static str, glyph: &'static Icon, count: Option<usize>| {
+        let on = st.tab == tab;
+        let mut r = row()
+            .key(format!("tab-{label}"))
+            .w_full()
+            .h(30.0)
+            .px(10.0)
+            .gap(8.0)
+            .radius(7.0)
+            .center_y()
+            .role("tab")
+            .checked(on)
+            .label(label)
+            .child(icon(glyph, 16.0).color(if on { p.accent } else { p.secondary }))
+            .child(text(label).font(font(13.0, if on { 620.0 } else { 520.0 })).color(p.text))
+            .child(spacer());
+        if let Some(c) = count {
+            r = r.child(text(c.to_string()).font(font(11.5, 560.0).features("tnum")).color(p.tertiary));
+        }
+        if on {
+            r = r.fill(p.ink.alpha(if p.dark { 0.1 } else { 0.07 }));
+        } else {
+            r = r.hover(p.ink.alpha(0.05));
+        }
+        r.on_press(move |st: &mut State| {
+            st.tab = tab;
+            if tab == Tab::Setup && st.agents.is_none() {
+                check_agents(st);
+            }
+        })
+    };
+    let servers = list(&st.snap, &["servers", "servers"]).len();
+    let skills = list(&st.snap, &["skills", "installed"]).len() + list(&st.snap, &["skills", "skills"]).iter().filter(|k| s(k, &["source"]) == "server").count();
+    let up = n(status, &["up"]);
+    let mem = n(status, &["memoryKiB"]);
+    let summary = if !running {
+        "Hub is off".to_string()
+    } else if up == 0 {
+        format!("{} · nothing running", plural(n(status, &["sessions"]), "session", "sessions"))
+    } else {
+        format!("{} running ({}) for {}", plural(up, "server", "servers"), memory(mem), plural(n(status, &["sessions"]), "session", "sessions"))
+    };
+    let color = if running { p.green } else { p.tertiary };
+    col()
+        .w(SIDEBAR)
+        .h_full()
+        .fill(p.sidebar)
+        .child(el().w_full().h(TITLEBAR).window_drag())
+        .child(
+            row()
+                .w_full()
+                .px(16.0)
+                .pb(14.0)
+                .gap(10.0)
+                .center_y()
+                .child(
+                    row()
+                        .size(34.0, 34.0)
+                        .radius(9.0)
+                        .continuous_corners()
+                        .center()
+                        .linear_gradient(160.0, [(0.0, oklch(0.46, 0.09, 275.0)), (1.0, oklch(0.26, 0.07, 285.0))])
+                        .child(icon(&glyphs::HUB, 22.0).color(Color::WHITE.alpha(0.94))),
+                )
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .gap(2.0)
+                        .child(text("mcp-hub").font(font(14.0, 700.0)).color(p.text))
+                        .child(row().gap(4.0).center_y().child(live_dot(color, running)).child(text(summary).w_full().wrap().font(font(11.0, 500.0).lh(14.0)).color(p.secondary))),
                 ),
+        )
+        .child(
+            col()
+                .w_full()
+                .px(8.0)
+                .gap(2.0)
+                .child(item(Tab::Servers, "Servers", &glyphs::SERVER, Some(servers)))
+                .child(item(Tab::Skills, "Skills", &glyphs::BOOK, Some(skills)))
+                .child(item(Tab::Setup, "Setup", &glyphs::GEAR, None)),
+        )
+        .child(spacer())
+        .child(
+            row()
+                .w_full()
+                .px(16.0)
+                .py(12.0)
+                .child(text(if running { s(status, &["version"]).to_string() } else { String::new() }).font(font(11.0, 450.0)).color(p.tertiary))
+                .child(spacer())
+                .child(
+                    row()
+                        .key("quit")
+                        .h(22.0)
+                        .px(8.0)
+                        .radius(6.0)
+                        .center_y()
+                        .hover(p.ink.alpha(0.06))
+                        .role("button")
+                        .label("Quit")
+                        .help("Quit the app. The hub and its servers keep running.")
+                        .child(text("Quit").font(font(12.0, 520.0)).color(p.secondary))
+                        .on_press(|_: &mut State| std::process::exit(0)),
+                ),
+        )
+}
+
+fn header(p: Palette, st: &State) -> El {
+    let (title, subtitle, action) = match st.tab {
+        Tab::Servers => (
+            "Servers",
+            "Each server runs once, when an agent first needs it, and every session shares it.",
+            if st.adding { el() } else { button(p, "Add Server", true).on_press(|st: &mut State| { st.adding = true; st.editing = None; }) },
+        ),
+        Tab::Skills => ("Skills", "Install Agent Skills and choose which ones every agent gets.", el()),
+        Tab::Setup => ("Setup", "Connect your agents and keep the hub running.", el()),
+    };
+    row()
+        .w_full()
+        .h(TITLEBAR + 26.0)
+        .px(28.0)
+        .pt(18.0)
+        .gap(12.0)
+        .center_y()
+        .window_drag()
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .gap(2.0)
+                .child(text(title).font(font(20.0, 700.0)).color(p.text).role("heading").level(1))
+                .child(text(subtitle).font(font(12.0, 450.0)).color(p.secondary).truncate()),
         )
         .child(action)
 }
 
 fn toast_view(p: Palette, t: &Toast) -> El {
-    let (glyph, color) = if t.failed {
-        (&glyphs::ALERT, p.red)
-    } else {
-        (&glyphs::CHECK, p.green)
-    };
+    let (glyph, color) = if t.failed { (&glyphs::ALERT, p.red) } else { (&glyphs::CHECK, p.green) };
     row()
         .key(format!("toast-{}", t.seq))
-        .w_full()
-        .px(12.0)
-        .py(8.0)
-        .gap(8.0)
-        .center_y()
-        .radius(10.0)
-        .continuous_corners()
-        .fill(color.alpha(if p.dark { 0.16 } else { 0.11 }))
-        .transition(
-            Transition::opacity()
-                .combined(Transition::scale(0.96))
-                .combined(Transition::blur(2.0)),
-        )
-        .role("status")
-        .child(
-            row()
-                .size(18.0, 18.0)
-                .radius(9.0)
-                .center()
-                .fill(color)
-                .child(icon(glyph, 13.0).color(Color::WHITE)),
-        )
-        .child(
-            text(t.text.clone())
-                .grow(1.0)
-                .shrink()
-                .wrap()
-                .font(font(12.0, 520.0).lh(15.0))
-                .color(p.text),
-        )
-}
-
-fn footer(p: Palette, s: &Panel) -> El {
-    let link = |label: &'static str, glyph: &'static Icon| {
-        row()
-            .key(format!("footer-{label}"))
-            .h(22.0)
-            .px(7.0)
-            .gap(4.0)
-            .radius(6.0)
-            .center_y()
-            .hover(p.ink.alpha(0.06))
-            .press(p.ink.alpha(0.1))
-            .role("button")
-            .label(label)
-            .child(icon(glyph, 13.0).color(p.secondary))
-            .child(text(label).font(font(12.0, 520.0)).color(p.secondary))
-    };
-    let version = if s.hub.running && !s.hub.version.is_empty() {
-        format!("{} · pid {}", s.hub.version, s.hub.pid)
-    } else {
-        format!("mcp-hub {}", mcp_hub::VERSION)
-    };
-    row()
-        .w_full()
-        .px(12.0)
-        .py(8.0)
-        .gap(2.0)
-        .center_y()
-        .child(
-            text(version)
-                .font(font(11.0, 450.0).features("tnum"))
-                .color(p.tertiary)
-                .truncate(),
-        )
-        .child(spacer())
-        .child(
-            link("servers.json", &glyphs::BRACES)
-                .help("Open the registry in your text editor")
-                .on_press_tx(|s: &mut Panel, tx| match setup::open_registry() {
-                    Ok(_) => tx.close_window(),
-                    Err(e) => toast(s, tx, e, true),
-                }),
-        )
-        .child(link("Hub Log", &glyphs::DOC).on_press_tx(|s: &mut Panel, tx| {
-            match setup::open_hub_log() {
-                Ok(_) => tx.close_window(),
-                Err(e) => toast(s, tx, e, true),
-            }
-        }))
-        .child(
-            row()
-                .key("footer-quit")
-                .h(22.0)
-                .px(7.0)
-                .radius(6.0)
-                .center_y()
-                .hover(p.ink.alpha(0.06))
-                .press(p.ink.alpha(0.1))
-                .role("button")
-                .label("Quit mcp-hub")
-                .help("Quit the menu bar app. The hub and its servers keep running.")
-                .child(text("Quit").font(font(12.0, 520.0)).color(p.secondary))
-                .on_press(|_: &mut Panel| std::process::exit(0)),
-        )
-}
-
-fn view(s: &Panel, cx: &mut Cx<Panel>) -> El {
-    let p = palette(cx.system_dark());
-    let mut body = col()
-        .w_full()
+        .max_w(520.0)
         .px(14.0)
-        .pt(14.0)
-        .pb(12.0)
-        .gap(14.0)
-        .child(header(p, s));
-    if !s.hub.running {
-        body = body.child(hub_off(p, s));
-    }
-    body = body
-        .child(servers_section(p, s))
-        .child(skills_section(p, s))
-        .child(setup_section(p, s));
-    if let Some(t) = s.toast.as_ref().filter(|t| t.until > Instant::now()) {
-        body = body.child(toast_view(p, t));
-    }
-
-    // sRGB hex: Rune's Color is linear, so hand-written values come out
-    // far lighter than they read.
-    let hex = |h: &str| rune::color::hex(h).unwrap_or(Color::BLACK);
-    let frost = if p.dark {
-        hex("#1c1c1e").alpha(0.55)
-    } else {
-        hex("#f7f7f9").alpha(0.5)
-    };
-    let ground = hex(if p.dark { "#1e1e1e" } else { "#f6f6f6" });
-    col()
-        .key("root")
-        .on_key(keys)
-        .w_full()
-        .radius(18.0)
+        .py(10.0)
+        .gap(10.0)
+        .center_y()
+        .radius(12.0)
         .continuous_corners()
-        .system_material(SystemMaterial::Glass)
-        .fill(ground)
+        .fill(p.group)
+        .border(0.5, color.alpha(0.5))
+        .box_shadow(Shadow::core_animation(0.0, 4.0, 14.0, Color::BLACK.alpha(0.18)))
+        .transition(Transition::opacity().combined(Transition::scale(0.96)))
+        .role("status")
+        .child(row().size(20.0, 20.0).radius(10.0).center().fill(color).child(icon(glyph, 13.0).color(Color::WHITE)))
+        .child(text(t.text.clone()).grow(1.0).shrink().wrap().font(font(12.5, 520.0).lh(16.0)).color(p.text))
+}
+
+fn view(st: &State, cx: &mut Cx<State>) -> El {
+    let p = palette(cx.system_dark());
+    let body = match st.tab {
+        Tab::Servers => servers_page(p, st),
+        Tab::Skills => skills_page(p, st),
+        Tab::Setup => setup_page(p, st),
+    };
+    let mut content = col()
+        .grow(1.0)
+        .shrink()
+        .h_full()
+        .min_h(0.0)
+        .fill(p.ground)
+        .child(header(p, st))
         .child(
             col()
+                .key(match st.tab {
+                    Tab::Servers => "scroll-servers",
+                    Tab::Skills => "scroll-skills",
+                    Tab::Setup => "scroll-setup",
+                })
                 .w_full()
-                .radius(18.0)
-                .continuous_corners()
-                .clip_rounded(18.0)
-                .fill(frost)
-                .border(0.5, p.ink.alpha(if p.dark { 0.14 } else { 0.1 }))
-                .animate_layout()
-                .child(body)
-                .child(el().h(0.5).w_full().fill(p.hairline))
-                .child(footer(p, s)),
-        )
-}
-
-/// ⌘W closes the panel.
-fn keys(_: &mut Panel, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
-    if ev.mods.cmd && ev.key == rune::Key::Text("w".into()) {
-        tx.close_window();
-        return true;
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec { stick_bottom: false })
+                .child(col().w_full().px(28.0).pt(8.0).pb(40.0).child(body)),
+        );
+    if let Some(t) = st.toast.as_ref().filter(|t| t.until > Instant::now()) {
+        content = content.child(row().w_full().px(28.0).pb(16.0).child(spacer()).child(toast_view(p, t)).child(spacer()));
     }
-    false
+    if cli::binary().is_none() {
+        content = content.child(row().w_full().px(28.0).pb(16.0).child(warning(p, "Can't find the mcp-hub command. Put it on your PATH or next to this app.")));
+    }
+    row().key("root").on_key(keys).w_full().h_full().fill(p.ground).child(sidebar(p, st)).child(el().w(0.5).h_full().fill(p.hairline)).child(content)
 }
 
-/// Hang the panel from the menu bar, centered under the icon when we know
-/// where it is, and never closer than 8 points to either edge of the screen.
-fn place(me: &AppHandle<Panel>, display: DisplayTarget, anchor: Option<(f32, f32)>) {
-    let inset = anchor.map_or(10.0, |(from_right, screen)| {
-        (from_right - WIDTH / 2.0).min(screen - WIDTH - 8.0).max(8.0)
-    });
-    me.place(
-        display,
-        OverlayPlacement::Edge {
-            edge: ScreenEdge::Top,
-            margin: 6.0,
-            align: Align::End,
-            inset,
-        },
-    );
+/// ⌘W closes the window; ⌘1-3 switch tabs; ⌘N adds a server.
+fn keys(st: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    if !ev.mods.cmd {
+        return false;
+    }
+    let rune::Key::Text(k) = &ev.key else { return false };
+    match k.as_str() {
+        "w" => tx.close_window(),
+        "1" => st.tab = Tab::Servers,
+        "2" => st.tab = Tab::Skills,
+        "3" => st.tab = Tab::Setup,
+        "n" => {
+            st.tab = Tab::Servers;
+            st.adding = true;
+        }
+        _ => return false,
+    }
+    true
 }
 
-fn panel_app() -> (App<Panel>, AppHandle<Panel>) {
-    let app = App::new(AppSpec::new("mcp-hub", (WIDTH, 480.0), || unreachable!(), view))
-        .fit_content_height()
-        .windowless()
-        .keep_running();
-    let me = app.handle();
-    let init_handle = me.clone();
-    let app = app
-        .init(move || {
-            let mut s = Panel {
-                me: init_handle,
-                hub: watch::HubStatus::default(),
-                reg: setup::Registry::default(),
-                launch_agent: false,
-                login: None,
-                claude_code: false,
-                claude: None,
-                binary: false,
-                toast: None,
-                toast_seq: 0,
-                busy: None,
-                adding: false,
-                name_edit: TextEdit::new(""),
-                command_edit: TextEdit::new(""),
-                adding_skills: false,
-                skills_edit: TextEdit::new(""),
-                removing: None,
-                setup_open: false,
-            };
-            refresh_local(&mut s);
-            s
-        })
-        .on_focus(|s, focused, tx| {
-            if focused {
-                refresh_local(s);
-            } else {
-                // The panel is transient, as a menu is.
-                s.removing = None;
-                tx.close_window();
-            }
-        });
-    (app, me)
+static WINDOW: OnceLock<AppHandle<State>> = OnceLock::new();
+
+/// Bring the window forward.
+fn open_window() {
+    if let Some(w) = WINDOW.get() {
+        if !w.is_visible() {
+            w.place(DisplayTarget::Primary, OverlayPlacement::Edge { edge: ScreenEdge::Top, margin: 90.0, align: Align::Center, inset: 0.0 });
+        }
+        w.open();
+        w.focus();
+    }
 }
 
 fn main() {
-    let (app, me) = panel_app();
+    let app = App::new(AppSpec::new("mcp-hub", (900.0, 640.0), || unreachable!(), view))
+        .titlebar(Titlebar::new(TITLEBAR).traffic_lights(18.0, 18.0))
+        .windowless()
+        .keep_running();
+    let me = app.handle();
+    let _ = WINDOW.set(me.clone());
+    let init_me = me.clone();
+    let app = app
+        .init(move || State {
+            me: init_me,
+            snap: Value::Null,
+            tab: Tab::Servers,
+            toast: None,
+            toast_seq: 0,
+            busy: BTreeSet::new(),
+            adding: false,
+            add_name: TextEdit::new(""),
+            add_command: TextEdit::new(""),
+            add_env: TextEdit::new(""),
+            editing: None,
+            removing: None,
+            source: TextEdit::new(""),
+            preview: None,
+            picked: BTreeSet::new(),
+            folder: TextEdit::new(""),
+            agents: None,
+            import: None,
+            #[cfg(target_os = "macos")]
+            login: std::env::current_exe()
+                .is_ok_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"))
+                .then(|| login_item::status() == login_item::Status::On),
+            #[cfg(not(target_os = "macos"))]
+            login: None,
+        })
+        // Opening the app again from Finder or Spotlight shows the window.
+        .on_reopen(|_, _, _| {
+            open_window();
+            true
+        });
 
     let watched = me.clone();
-    watch::run(move |status| {
+    cli::watch(move |snap| {
         #[cfg(target_os = "macos")]
-        status_item::set_state(status.running, status.running_servers(), status.sessions as usize);
-        watched.update(move |s, _| {
-            s.hub = status;
-            // The hub reports what it read from servers.json; read it too,
-            // so the list matches.
-            s.reg = setup::load_registry();
-        });
-    });
-
-    let checked = me.clone();
-    thread::spawn(move || {
-        let configured = setup::claude_configured();
-        checked.update(move |s, _| s.claude = Some(configured));
+        status_item::set_state(b(&snap, &["status", "running"]), n(&snap, &["status", "up"]) as usize, n(&snap, &["status", "sessions"]) as usize);
+        watched.update(move |st, _| st.snap = snap);
     });
 
     #[cfg(target_os = "macos")]
-    {
-        let me = me.clone();
-        status_item::install(move |anchor: Option<status_item::Anchor>, focus: bool| {
-            if !focus {
-                // The icon just appeared; the panel opens only when clicked.
-                return;
-            }
-            if me.is_visible() {
-                me.hide();
-                return;
-            }
-            let anchor = anchor.map(|a| (a.from_right, a.screen_width));
-            place(&me, DisplayTarget::UnderPointer, anchor);
-            me.show();
-            me.focus();
-        });
-    }
+    status_item::install(|clicked| {
+        if clicked {
+            open_window();
+        }
+    });
+    open_window();
 
-    // Rune's own arguments (--tree, --snap, --script) run the panel headless.
-    rune::run_windows_with_args(
-        rune::RunOptions { accessory: true },
-        std::env::args().skip(1),
-        move |_| {
-            let windows: Vec<rune::AnyWindowSpec> = vec![
-                WindowSpec::from_app("panel", app)
-                    .configured_options(
-                        WindowOptions::launcher_panel()
-                            .macos(|native| native.corner_radius(18.0).shadow(true)),
-                    )
-                    .into(),
-            ];
-            windows
-        },
-    );
+    // Rune's own arguments (--tree, --snap, --script) run the window headless.
+    rune::run_windows_with_args(rune::RunOptions { accessory: false }, std::env::args().skip(1), move |_| {
+        let windows: Vec<rune::AnyWindowSpec> = vec![
+            WindowSpec::from_app("main", app)
+                .options(WindowOptions { visible: false, resizable: true, min_size: Some((780.0, 520.0)), ..WindowOptions::default() })
+                .into(),
+        ];
+        windows
+    });
 }

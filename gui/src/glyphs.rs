@@ -46,6 +46,23 @@ glyph!(
     "/>",
 );
 
+glyph!(
+    BOOK,
+    "book",
+    r#"<path d="M5.2 5.6c0-.9.7-1.6 1.6-1.6h11.8v12.8H6.8c-.9 0-1.6.7-1.6 1.6V5.6ZM5.2 18.4c0 .9.7 1.6 1.6 1.6h11.8""#,
+    stroke!(),
+    "/>",
+);
+glyph!(
+    GEAR,
+    "gear",
+    r#"<path d="M18.24 9.85 20.38 10.07 20.38 13.93 18.24 14.15 17.93 14.89 19.29 16.56 16.56 19.29 14.89 17.93 14.15 18.24 13.93 20.38 10.07 20.38 9.85 18.24 9.11 17.93 7.44 19.29 4.71 16.56 6.07 14.89 5.76 14.15 3.62 13.93 3.62 10.07 5.76 9.85 6.07 9.11 4.71 7.44 7.44 4.71 9.11 6.07 9.85 5.76 10.07 3.62 13.93 3.62 14.15 5.76 14.89 6.07 16.56 4.71 19.29 7.44 17.93 9.11Z""#,
+    stroke!(),
+    r#"/><circle cx="12" cy="12" r="2.8""#,
+    stroke!(),
+    "/>",
+);
+
 // Setup.
 glyph!(
     TERMINAL,
@@ -92,13 +109,6 @@ glyph!(
     r#"<path d="M12 7.6v5.2" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><circle cx="12" cy="16.6" r="1.3" fill="currentColor"/>"#,
 );
 glyph!(
-    PLUS,
-    "plus",
-    r#"<path d="M12 5.6v12.8M5.6 12h12.8""#,
-    stroke!(),
-    "/>",
-);
-glyph!(
     TRASH,
     "trash",
     r#"<path d="M4.8 7h14.4M9.6 7V5.2c0-.6.4-1 1-1h2.8c.6 0 1 .4 1 1V7M6.8 7l.8 11.4c.1 1 .9 1.6 1.8 1.6h5.2c.9 0 1.7-.6 1.8-1.6L17.2 7M10.2 10.6v5.8M13.8 10.6v5.8""#,
@@ -106,21 +116,9 @@ glyph!(
     "/>",
 );
 glyph!(
-    CHEVRON,
-    "chevron",
-    r#"<path d="M9.6 6.4 15.2 12l-5.6 5.6""#,
-    stroke!(),
-    "/>",
-);
-glyph!(
     SPINNER,
     "spinner",
     r#"<path d="M12 4a8 8 0 0 1 8 8" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>"#,
-);
-glyph!(
-    PLAY,
-    "play",
-    r#"<path d="M8.4 5.8v12.4c0 .6.7 1 1.2.7l9.6-6.2c.5-.3.5-1 0-1.4L9.6 5.1c-.5-.3-1.2.1-1.2.7Z" fill="currentColor"/>"#,
 );
 glyph!(
     DOC,
