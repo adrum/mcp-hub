@@ -1,0 +1,381 @@
+// A scripted stdio MCP server for the hub's end-to-end tests.
+//
+// Options: --name <serverInfo name>, --tools a,b,c (default
+// echo,sleep,crash,progress,whoami,ask_roots), --instructions <text>,
+// --spawn-log <path> (appends this process's pid on start).
+//
+// Tools: echo (replies arguments.text), sleep (waits arguments.ms, replies
+// "slept <ms> <tag>"), crash (exits 3 without replying), progress (three
+// progress notifications, then "done"), whoami (its pid), ask_roots (asks
+// the client roots/list and replies with the answer), set_tools and
+// set_skills (replace the list and send list_changed); anything else
+// listed replies "called <name>".
+//
+// Skills (SEP-2640), declared only when a skills option is given: --skills
+// a,b serves skills with SKILL.md, references/guide.md and assets/logo.png
+// at <prefix><name>/... (--skill-prefix, default skill://);
+// --dynamic-skills c serves skills with "resources": "dynamic";
+// --skills-page N pages skills/list N at a time.
+package main
+
+import (
+	"bufio"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+type file struct {
+	path, mime string
+	body       []byte
+}
+
+type fake struct {
+	name     string
+	skillsOn bool
+	dynamic  []string
+	prefix   string
+	page     int
+
+	mu     sync.Mutex
+	out    *bufio.Writer
+	tools  []string
+	skills []string
+	asks   map[string]chan map[string]any
+	nextAsk int
+}
+
+func (f *fake) send(m any) {
+	b, _ := json.Marshal(m)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.out.Write(append(b, '\n'))
+	f.out.Flush()
+}
+
+func (f *fake) reply(id any, text string) {
+	f.send(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"content": []any{map[string]any{"type": "text", "text": text}}}})
+}
+
+func (f *fake) notFound(id any) {
+	f.send(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": -32602, "message": "Resource not found"}})
+}
+
+type skillFiles struct {
+	folder  string
+	files   []file
+	dynamic bool
+}
+
+func (f *fake) skillFiles() []skillFiles {
+	f.mu.Lock()
+	names := append([]string{}, f.skills...)
+	f.mu.Unlock()
+	var out []skillFiles
+	add := func(skill string, dynamic bool) {
+		md := fmt.Sprintf("---\nname: %s\ndescription: Fake skill %s from %s.\n---\n# %s\n\nSee [the guide](references/guide.md).\n", skill, skill, f.name, skill)
+		out = append(out, skillFiles{f.prefix + skill, []file{
+			{"SKILL.md", "text/markdown", []byte(md)},
+			{"references/guide.md", "text/markdown", []byte(fmt.Sprintf("Guide for %s on %s\n", skill, f.name))},
+			{"assets/logo.png", "image/png", []byte("\x89PNG\r\n\x1a\nfake")},
+		}, dynamic})
+	}
+	for _, n := range names {
+		add(n, false)
+	}
+	for _, n := range f.dynamic {
+		add(n, true)
+	}
+	return out
+}
+
+func (f *fake) entries() []any {
+	var out []any
+	for _, s := range f.skillFiles() {
+		skill := s.folder[strings.LastIndex(s.folder, "/")+1:]
+		var resources any = "dynamic"
+		if !s.dynamic {
+			list := []any{}
+			for _, fl := range s.files {
+				sum := sha256.Sum256(fl.body)
+				list = append(list, map[string]any{"uri": s.folder + "/" + fl.path, "digest": "sha256:" + hex.EncodeToString(sum[:]), "size": len(fl.body)})
+			}
+			resources = list
+		}
+		out = append(out, map[string]any{
+			"uri":         s.folder + "/SKILL.md",
+			"frontmatter": map[string]any{"name": skill, "description": fmt.Sprintf("Fake skill %s from %s.", skill, f.name)},
+			"resources":   resources,
+		})
+	}
+	return out
+}
+
+func (f *fake) file(uri string) (string, []byte, bool) {
+	for _, s := range f.skillFiles() {
+		for _, fl := range s.files {
+			if s.folder+"/"+fl.path == uri {
+				return fl.mime, fl.body, true
+			}
+		}
+	}
+	return "", nil, false
+}
+
+func (f *fake) children(uri string) []any {
+	for _, s := range f.skillFiles() {
+		rel := ""
+		if uri != s.folder {
+			r, ok := strings.CutPrefix(uri, s.folder+"/")
+			if !ok {
+				continue
+			}
+			rel = r
+		}
+		prefix := ""
+		if rel != "" {
+			prefix = rel + "/"
+		}
+		var kids []any
+		seen := map[string]bool{}
+		for _, fl := range s.files {
+			rest, ok := strings.CutPrefix(fl.path, prefix)
+			if !ok {
+				continue
+			}
+			child, dir := rest, false
+			if i := strings.Index(rest, "/"); i >= 0 {
+				child, dir = rest[:i], true
+			}
+			if seen[child] {
+				continue
+			}
+			seen[child] = true
+			mime := fl.mime
+			if dir {
+				mime = "inode/directory"
+			}
+			kids = append(kids, map[string]any{"uri": s.folder + "/" + prefix + child, "name": child, "mimeType": mime})
+		}
+		return kids
+	}
+	return nil
+}
+
+func (f *fake) toolDefs() []any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []any
+	for _, t := range f.tools {
+		out = append(out, map[string]any{"name": t, "description": "fake tool " + t, "inputSchema": map[string]any{"type": "object"}})
+	}
+	return out
+}
+
+func list(s string) []string {
+	var out []string
+	for _, x := range strings.Split(s, ",") {
+		if x != "" {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+func main() {
+	name := flag.String("name", "fake", "")
+	tools := flag.String("tools", "echo,sleep,crash,progress,whoami,ask_roots", "")
+	instructions := flag.String("instructions", "", "")
+	skills := flag.String("skills", "\x00", "")
+	dynamic := flag.String("dynamic-skills", "\x00", "")
+	prefix := flag.String("skill-prefix", "skill://", "")
+	page := flag.Int("skills-page", 0, "")
+	spawnLog := flag.String("spawn-log", "", "")
+	flag.Parse()
+	if *spawnLog != "" {
+		if fl, err := os.OpenFile(*spawnLog, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+			fmt.Fprintln(fl, os.Getpid())
+			fl.Close()
+		}
+	}
+	fmt.Fprintf(os.Stderr, "fake server %s up\n", *name)
+	f := &fake{name: *name, prefix: *prefix, page: *page, out: bufio.NewWriter(os.Stdout), tools: list(*tools), asks: map[string]chan map[string]any{}}
+	if *skills != "\x00" {
+		f.skillsOn, f.skills = true, list(*skills)
+	}
+	if *dynamic != "\x00" {
+		f.skillsOn, f.dynamic = true, list(*dynamic)
+	}
+	r := bufio.NewReaderSize(os.Stdin, 1<<20)
+	for {
+		line, err := r.ReadBytes('\n')
+		if len(strings.TrimSpace(string(line))) > 0 {
+			var msg map[string]any
+			if json.Unmarshal(line, &msg) == nil {
+				f.handle(msg, *instructions)
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func (f *fake) handle(msg map[string]any, instructions string) {
+	method, _ := msg["method"].(string)
+	id, hasID := msg["id"]
+	params, _ := msg["params"].(map[string]any)
+	if !hasID {
+		return
+	}
+	result := func(r any) { f.send(map[string]any{"jsonrpc": "2.0", "id": id, "result": r}) }
+	uri, _ := params["uri"].(string)
+	switch {
+	case method == "initialize":
+		caps := map[string]any{"tools": map[string]any{"listChanged": true}}
+		if f.skillsOn {
+			caps["extensions"] = map[string]any{"io.modelcontextprotocol/skills": map[string]any{"directoryRead": true}}
+		}
+		r := map[string]any{"protocolVersion": "2025-06-18", "capabilities": caps, "serverInfo": map[string]any{"name": f.name, "version": "1.0.0"}}
+		if instructions != "" {
+			r["instructions"] = instructions
+		}
+		result(r)
+	case method == "tools/list":
+		result(map[string]any{"tools": f.toolDefs()})
+	case method == "ping":
+		result(map[string]any{})
+	case method == "skills/list" && f.skillsOn:
+		all := f.entries()
+		start := 0
+		if c, ok := params["cursor"].(string); ok {
+			start, _ = strconv.Atoi(c)
+		}
+		size := f.page
+		if size == 0 {
+			size = max(len(all), 1)
+		}
+		end := min(start+size, len(all))
+		r := map[string]any{"skills": []any{}}
+		if start < len(all) {
+			r["skills"] = all[start:end]
+		}
+		if start+size < len(all) {
+			r["nextCursor"] = strconv.Itoa(start + size)
+		}
+		result(r)
+	case method == "resources/read" && f.skillsOn:
+		mime, body, ok := f.file(uri)
+		if !ok {
+			f.notFound(id)
+			return
+		}
+		c := map[string]any{"uri": uri, "mimeType": mime}
+		if strings.HasPrefix(mime, "text/") {
+			c["text"] = string(body)
+		} else {
+			c["blob"] = base64.StdEncoding.EncodeToString(body)
+		}
+		result(map[string]any{"contents": []any{c}})
+	case method == "resources/directory/read" && f.skillsOn:
+		kids := f.children(strings.TrimRight(uri, "/"))
+		if len(kids) == 0 {
+			f.notFound(id)
+			return
+		}
+		result(map[string]any{"resources": kids})
+	case method == "tools/call":
+		go f.call(id, params)
+	case method != "":
+		f.send(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": -32601, "message": "method not found"}})
+	default:
+		// A reply to one of our requests.
+		key := fmt.Sprint(id)
+		f.mu.Lock()
+		ch := f.asks[key]
+		delete(f.asks, key)
+		f.mu.Unlock()
+		if ch != nil {
+			ch <- msg
+		}
+	}
+}
+
+func (f *fake) call(id any, params map[string]any) {
+	tool, _ := params["name"].(string)
+	args, _ := params["arguments"].(map[string]any)
+	switch tool {
+	case "echo":
+		s, _ := args["text"].(string)
+		f.reply(id, s)
+	case "sleep":
+		ms := 100.0
+		if n, ok := args["ms"].(float64); ok {
+			ms = n
+		}
+		time.Sleep(time.Duration(ms) * time.Millisecond)
+		tag, _ := args["tag"].(string)
+		f.reply(id, fmt.Sprintf("slept %d %s", int(ms), tag))
+	case "crash":
+		f.mu.Lock()
+		f.out.Flush()
+		os.Exit(3)
+	case "progress":
+		if meta, ok := params["_meta"].(map[string]any); ok && meta["progressToken"] != nil {
+			for i := 1; i <= 3; i++ {
+				f.send(map[string]any{"jsonrpc": "2.0", "method": "notifications/progress", "params": map[string]any{"progressToken": meta["progressToken"], "progress": i, "total": 3}})
+				time.Sleep(20 * time.Millisecond)
+			}
+		}
+		f.reply(id, "done")
+	case "whoami":
+		f.reply(id, strconv.Itoa(os.Getpid()))
+	case "ask_roots":
+		f.mu.Lock()
+		f.nextAsk++
+		askID := fmt.Sprintf("ask-%d", f.nextAsk)
+		ch := make(chan map[string]any, 1)
+		f.asks[askID] = ch
+		f.mu.Unlock()
+		f.send(map[string]any{"jsonrpc": "2.0", "id": askID, "method": "roots/list", "params": map[string]any{}})
+		select {
+		case answer := <-ch:
+			b, _ := json.Marshal(answer)
+			f.reply(id, string(b))
+		case <-time.After(10 * time.Second):
+			f.reply(id, "no answer")
+		}
+	case "set_tools", "set_skills":
+		var names []string
+		key := "tools"
+		if tool == "set_skills" {
+			key = "skills"
+		}
+		if a, ok := args[key].([]any); ok {
+			for _, x := range a {
+				if s, ok := x.(string); ok {
+					names = append(names, s)
+				}
+			}
+		}
+		f.mu.Lock()
+		if tool == "set_tools" {
+			f.tools = names
+		} else {
+			f.skills = names
+		}
+		f.mu.Unlock()
+		f.send(map[string]any{"jsonrpc": "2.0", "method": "notifications/" + key + "/list_changed"})
+		f.reply(id, "ok")
+	default:
+		f.reply(id, "called "+tool)
+	}
+}
