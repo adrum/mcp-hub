@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -256,5 +257,49 @@ func TestSkillsManageAdoptsAgentFolders(t *testing.T) {
 	}
 	if r := e.cli("skills", "manage", "mine"); r["error"] == nil {
 		t.Fatal("managed twice")
+	}
+}
+
+// A skill with its own copy in both agents' folders: identical copies
+// become one; different ones need a choice, and the other copy goes to the
+// Trash.
+func TestSkillsManageTwoCopies(t *testing.T) {
+	e := newEnv(t)
+	for _, dir := range []string{".agents/skills", ".claude/skills"} {
+		writeSkill(t, filepath.Join(e.userHome(), dir, "same"), "same", "Same.", "same\n")
+	}
+	writeSkill(t, filepath.Join(e.userHome(), ".agents/skills/differ"), "differ", "Old.", "agents copy\n")
+	writeSkill(t, filepath.Join(e.userHome(), ".claude/skills/differ"), "differ", "New.", "claude copy\n")
+
+	got := installed(e)
+	if got["same"]["copies"] != nil || got["differ"]["copies"] == nil {
+		t.Fatal(got["same"], got["differ"])
+	}
+	// --all skips the one that needs a choice.
+	r := e.cli("skills", "manage", "--all", "-y")
+	if r["exitError"] != nil || len(r["results"].([]any)) != 1 || dig(r, "results", 0, "name") != "same" {
+		t.Fatal(r)
+	}
+	if installed(e)["same"]["managed"] != true {
+		t.Fatal("same not managed")
+	}
+	if fails := e.cli("skills", "manage", "differ"); !strings.Contains(fmt.Sprint(fails["error"]), "two different copies") {
+		t.Fatal(fails)
+	}
+	if r := e.cli("skills", "manage", "differ", "--keep", "claude", "-y"); r["exitError"] != nil {
+		t.Fatal(r)
+	}
+	body, _ := os.ReadFile(filepath.Join(e.store("differ"), "SKILL.md"))
+	if !strings.Contains(string(body), "claude copy") {
+		t.Fatal("kept the wrong copy")
+	}
+	for _, dir := range []string{".agents/skills", ".claude/skills"} {
+		if got := linkTarget(t, filepath.Join(e.userHome(), dir, "differ")); got != e.store("differ") {
+			t.Fatalf("%s: %q", dir, got)
+		}
+	}
+	trashed, _ := os.ReadFile(filepath.Join(e.userHome(), ".Trash/differ/SKILL.md"))
+	if !strings.Contains(string(trashed), "agents copy") {
+		t.Fatal("the other copy isn't in the Trash")
 	}
 }

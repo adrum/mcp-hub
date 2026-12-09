@@ -281,12 +281,15 @@ func (a *app) skillSetCmd() *cobra.Command {
 func (a *app) skillManageCmd() *cobra.Command {
 	all := false
 	yes := false
+	keep := ""
 	cmd := &cobra.Command{
 		Use:   "manage NAME... | --all",
 		Short: "Move skills from an agent's folder into MCP Hub, leaving symlinks",
 		Long: "Move a skill's folder from ~/.claude/skills or ~/.agents/skills into MCP Hub's store\n" +
 			"and leave a symlink where it was, so nothing changes for the agent and MCP Hub can link\n" +
-			"it for other agents (and serve it through the hub) too.",
+			"it for other agents (and serve it through the hub) too. A skill with its own copy in\n" +
+			"both folders: identical copies become one; different ones need --keep agents|claude,\n" +
+			"and the copy you don't keep goes to the Trash. --all skips those.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			h := a.skillsHome()
 			names := args
@@ -297,7 +300,7 @@ func (a *app) skillManageCmd() *cobra.Command {
 				}
 				names = nil
 				for _, s := range list {
-					if !s.Managed && (s.Claude == "folder" || s.AgentsLink == "folder") {
+					if !s.Managed && s.Copies == nil && (s.Claude == "folder" || s.AgentsLink == "folder") {
 						names = append(names, s.Name)
 					}
 				}
@@ -312,7 +315,7 @@ func (a *app) skillManageCmd() *cobra.Command {
 			failed := false
 			for _, n := range names {
 				r := protocol.SkillResult{Name: n, Status: "managed"}
-				if err := skills.Manage(h, n); err != nil {
+				if err := skills.Manage(h, n, keep); err != nil {
 					r.Status, r.Error, failed = "failed", err.Error(), true
 				}
 				results = append(results, r)
@@ -328,12 +331,19 @@ func (a *app) skillManageCmd() *cobra.Command {
 				}
 			}
 			if failed {
-				return a.failWith("some skills weren't moved", out, human)
+				var why []string
+				for _, r := range results {
+					if r.Status == "failed" {
+						why = append(why, r.Error)
+					}
+				}
+				return a.failWith(strings.Join(why, "; "), out, human)
 			}
 			return a.print(out, human)
 		},
 	}
-	cmd.Flags().BoolVar(&all, "all", false, "every skill that lives in an agent's folder")
+	cmd.Flags().BoolVar(&all, "all", false, "every skill that lives in an agent's folder (but those with two different copies)")
+	cmd.Flags().StringVar(&keep, "keep", "", "for a skill with two different copies: agents or claude")
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "don't ask first")
 	return cmd
 }

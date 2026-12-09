@@ -244,6 +244,10 @@ type InstalledSkill struct {
 	AgentsTarget string `json:"agentsTarget,omitempty"`
 	// Hub: the hub serves it over MCP.
 	Hub bool `json:"hub"`
+	// Copies is set when ~/.claude/skills and ~/.agents/skills each hold
+	// their own, different copy: someone has to choose one before MCP Hub
+	// can manage it.
+	Copies *SkillCopies `json:"copies,omitempty"`
 	// Kind: "source" (installed from a source, updatable), "app" (a link to
 	// an app's bundled skill) or "local" (put there by hand).
 	Kind       string `json:"kind"`
@@ -255,6 +259,16 @@ type InstalledSkill struct {
 	Version   string `json:"version,omitempty"`
 	Path      string `json:"path"`
 	UpdatedAt string `json:"updatedAt,omitempty"`
+}
+
+// SkillCopies describes a skill's two copies.
+type SkillCopies struct {
+	// ClaudeModified and AgentsModified are when each copy last changed
+	// (RFC 3339).
+	ClaudeModified string `json:"claudeModified"`
+	AgentsModified string `json:"agentsModified"`
+	// Newer is "claude" or "agents".
+	Newer string `json:"newer"`
 }
 
 // FoundSkill is a skill in a source, before it's installed.

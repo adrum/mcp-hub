@@ -649,6 +649,7 @@ func List(h Home, served func(name string) bool, folderServed func(name string) 
 	for name := range names {
 		m := protocol.InstalledSkill{Name: name, Kind: "local", Agents: []string{}}
 		m.Managed = h.managed(name)
+		m.Copies = h.copies(name)
 		m.Claude, m.AgentsLink = linkState(h.Claude, name), linkState(h.Canonical, name)
 		m.ClaudeTarget, m.AgentsTarget = linkTarget(h.Claude, name), linkTarget(h.Canonical, name)
 		switch {
@@ -697,12 +698,96 @@ func List(h Home, served func(name string) bool, folderServed func(name string) 
 
 // MARK: manage
 
+// Keep values for Manage when a skill has two copies.
+const (
+	KeepAgents = "agents"
+	KeepClaude = "claude"
+)
+
+// newest is when anything in a folder last changed.
+func newest(dir string) time.Time {
+	var t time.Time
+	filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err == nil {
+			if fi, err := d.Info(); err == nil && fi.ModTime().After(t) {
+				t = fi.ModTime()
+			}
+		}
+		return nil
+	})
+	return t
+}
+
+// copies describes a skill with its own, different folder in both agents'
+// folders (nil otherwise; identical copies count as one).
+func (h Home) copies(name string) *protocol.SkillCopies {
+	if linkState(h.Claude, name) != "folder" || linkState(h.Canonical, name) != "folder" {
+		return nil
+	}
+	c, a := filepath.Join(h.Claude, name), filepath.Join(h.Canonical, name)
+	if folderHash(c) == folderHash(a) {
+		return nil
+	}
+	ct, at := newest(c), newest(a)
+	out := &protocol.SkillCopies{ClaudeModified: ct.UTC().Format(time.RFC3339), AgentsModified: at.UTC().Format(time.RFC3339), Newer: KeepAgents}
+	if ct.After(at) {
+		out.Newer = KeepClaude
+	}
+	return out
+}
+
+// trash moves a folder to the user's Trash, under a name that's free.
+func trash(dir string) error {
+	bin := filepath.Join(config.Home(), ".Trash")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		return err
+	}
+	base := filepath.Base(dir)
+	dest := filepath.Join(bin, base)
+	for i := 2; ; i++ {
+		if _, err := os.Lstat(dest); err != nil {
+			break
+		}
+		dest = filepath.Join(bin, fmt.Sprintf("%s %d", base, i))
+	}
+	return os.Rename(dir, dest)
+}
+
 // Manage moves a skill that lives in an agent's folder into the hub's store
 // and leaves a symlink where it was, so the agent sees no change and MCP Hub
-// can link it for other agents too.
-func Manage(h Home, name string) error {
+// can link it for other agents too. When both agents' folders have their
+// own copy, identical copies become one (the duplicate goes to the Trash);
+// different ones need keep ("agents" or "claude") to say which stays, and
+// the other goes to the Trash.
+func Manage(h Home, name, keep string) error {
 	if h.managed(name) {
 		return fmt.Errorf("%s is already managed by MCP Hub", name)
+	}
+	if linkState(h.Claude, name) == "folder" && linkState(h.Canonical, name) == "folder" {
+		drop := ""
+		switch {
+		case keep == KeepAgents:
+			drop = filepath.Join(h.Claude, name)
+		case keep == KeepClaude:
+			drop = filepath.Join(h.Canonical, name)
+		case h.copies(name) == nil:
+			drop = filepath.Join(h.Claude, name) // identical: keep one
+		default:
+			c := h.copies(name)
+			return fmt.Errorf("%s has two different copies, in %s (changed %s) and %s (changed %s); choose which to keep",
+				name, config.Tilde(h.Claude), c.ClaudeModified[:10], config.Tilde(h.Canonical), c.AgentsModified[:10])
+		}
+		if err := trash(drop); err != nil {
+			return fmt.Errorf("can't move %s to the Trash: %v", config.Tilde(drop), err)
+		}
+		// The other agent keeps seeing it, through a link.
+		defer func() {
+			if linkState(filepath.Dir(drop), name) == "" {
+				ensureLink(filepath.Dir(drop), name, h.storePath(name))
+			}
+		}()
+	} else if keep != "" {
+		return fmt.Errorf("%s has only one copy; there's nothing to choose", name)
 	}
 	var from, other string
 	switch {
@@ -712,9 +797,6 @@ func Manage(h Home, name string) error {
 		from, other = h.Claude, h.Canonical
 	default:
 		return fmt.Errorf("there's no folder named %s in %s or %s", name, config.Tilde(h.Canonical), config.Tilde(h.Claude))
-	}
-	if linkState(other, name) == "folder" {
-		return fmt.Errorf("%s has its own copy in both %s and %s; remove one first", name, config.Tilde(h.Canonical), config.Tilde(h.Claude))
 	}
 	src, dest := filepath.Join(from, name), h.storePath(name)
 	if err := os.MkdirAll(h.Store, 0o755); err != nil {

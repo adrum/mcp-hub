@@ -1123,7 +1123,10 @@ fn skills_page(p: Palette, st: &State) -> El {
         SkillView::Apps => s(i, &["kind"]) == "app",
     };
     let installed: Vec<&Value> = all_installed.iter().filter(|i| matches(i) && in_view(st.skill_view, i)).collect();
-    let unmanaged = all_installed.iter().filter(|i| !b(i, &["managed"]) && (s(i, &["claude"]) == "folder" || s(i, &["agentsFolder"]) == "folder")).count();
+    let unmanaged = all_installed
+        .iter()
+        .filter(|i| !b(i, &["managed"]) && i["copies"].is_null() && (s(i, &["claude"]) == "folder" || s(i, &["agentsFolder"]) == "folder"))
+        .count();
     let available = st.checks.as_ref().map_or(0, |c| c.values().filter(|v| s(v, &["status"]) == "available").count());
     let updates = if st.busy.contains("check") || st.busy.contains("update-all") {
         spinner(p, 16.0)
@@ -1481,6 +1484,39 @@ fn installed_row(p: Palette, st: &State, i: &Value) -> El {
             .child(pill("Claude Code", !s(i, &["claude"]).is_empty(), "claude-code"))
             .child(pill("Agents", !s(i, &["agentsFolder"]).is_empty(), "agents"))
             .child(pill("Hub", b(i, &["hub"]), "hub"));
+    } else if !i["copies"].is_null() {
+        let copies = &i["copies"];
+        let newer = s(copies, &["newer"]);
+        let busy = st.busy.contains(&format!("manage-{name}"));
+        let keep = |label: String, which: &'static str| {
+            let target = name.clone();
+            button(p, &label, which == newer).on_press(move |st: &mut State| {
+                manage(st, format!("manage-{target}"), args(&["skills", "manage", &target, "--keep", which, "-y"]))
+            })
+        };
+        let day = |k: &str| s(copies, &[k]).get(..10).unwrap_or("").to_string();
+        trailing = trailing.child(
+            col()
+                .gap(4.0)
+                .child(
+                    text("Two different copies")
+                        .font(font(11.5, 600.0))
+                        .color(p.orange)
+                        .help(format!(
+                            "~/.claude/skills changed {}, ~/.agents/skills changed {}. Keep one; the other goes to the Trash.",
+                            day("claudeModified"),
+                            day("agentsModified")
+                        )),
+                )
+                .child(if busy {
+                    spinner(p, 16.0)
+                } else {
+                    row()
+                        .gap(6.0)
+                        .child(keep(format!("Keep Claude's{}", if newer == "claude" { " (newer)" } else { "" }), "claude"))
+                        .child(keep(format!("Keep ~/.agents'{}", if newer == "agents" { " (newer)" } else { "" }), "agents"))
+                }),
+        );
     } else if s(i, &["claude"]) == "folder" || s(i, &["agentsFolder"]) == "folder" {
         let target = name.clone();
         let place = if s(i, &["agentsFolder"]) == "folder" { "~/.agents/skills" } else { "~/.claude/skills" };
