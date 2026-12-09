@@ -496,6 +496,16 @@ fn agent_server_row(l: Look, st: &State, agent: &str, sv: &Value) -> El {
         info = info.child(text(format!("Stays in the agent: {}", s(sv, &["why"]))).w_full().wrap().font(font(11.0, 450.0).lh(14.0)).color(p.tertiary));
     }
     let key = format!("{agent}/{name}");
+    let copied = if s(sv, &["transport"]) == "stdio" {
+        let mut w = vec![cli::quote(s(sv, &["command"]))];
+        w.extend(list(sv, &["args"]).iter().filter_map(Value::as_str).map(cli::quote));
+        w.join(" ")
+    } else {
+        s(sv, &["url"]).to_string()
+    };
+    let what_label = if s(sv, &["transport"]) == "stdio" { "command" } else { "URL" };
+    let copy_btn = super::glyph_button(p, format!("copy-{key}"), &glyphs::COPY, format!("Copy {name}'s {what_label}"))
+        .on_press_tx(move |st: &mut State, tx| copy(st, tx, &copied, &format!("Copied the {what_label}")));
     let trailing = if st.agent_removing.as_ref().is_some_and(|(a, n)| a == agent && *n == name) {
         let (ag, n) = (agent.to_string(), name.clone());
         row()
@@ -508,7 +518,7 @@ fn agent_server_row(l: Look, st: &State, agent: &str, sv: &Value) -> El {
     } else if st.busy.iter().any(|k| k.ends_with(&key)) {
         spinner(p, 16.0)
     } else if b(sv, &["isHub"]) {
-        el()
+        copy_btn
     } else {
         let mut r = row().gap(4.0).center_y();
         if b(sv, &["shareable"]) && (!b(sv, &["inHub"]) || b(sv, &["sameAsHub"])) {
@@ -520,7 +530,8 @@ fn agent_server_row(l: Look, st: &State, agent: &str, sv: &Value) -> El {
             );
         }
         let (ag, sv2, ag2, n2) = (agent.to_string(), sv.clone(), agent.to_string(), name.clone());
-        r.child(super::glyph_button(p, format!("edit-{key}"), &glyphs::GEAR, format!("Edit {name}")).on_press(move |st: &mut State| start_agent_edit(st, &ag, Some(&sv2))))
+        r.child(copy_btn)
+            .child(super::glyph_button(p, format!("edit-{key}"), &glyphs::GEAR, format!("Edit {name}")).on_press(move |st: &mut State| start_agent_edit(st, &ag, Some(&sv2))))
             .child(super::glyph_button(p, format!("remove-{key}"), &glyphs::TRASH, format!("Remove {name}")).on_press(move |st: &mut State| st.agent_removing = Some((ag2.clone(), n2.clone()))))
     };
     let mut card = col().w_full().child(row().key(format!("agent-server-{key}")).w_full().px(12.0).py(9.0).gap(12.0).center_y().child(info).child(trailing));
