@@ -130,10 +130,25 @@ func ParseServer(v any) (Server, error) {
 		return Server{}, fmt.Errorf("%q: names may use only letters, digits, '_', '-' and '.'", name)
 	}
 	command, _ := obj["command"].(string)
-	if strings.TrimSpace(command) == "" {
-		return Server{}, fmt.Errorf("%s: no command", name)
+	url, _ := obj["url"].(string)
+	url = strings.TrimSpace(url)
+	switch {
+	case url != "" && strings.TrimSpace(command) != "":
+		return Server{}, fmt.Errorf("%s: give a command or a url, not both", name)
+	case url != "":
+		if !strings.HasPrefix(url, "https://") && !strings.HasPrefix(url, "http://") {
+			return Server{}, fmt.Errorf("%s: the url must start with https:// or http://", name)
+		}
+	case strings.TrimSpace(command) == "":
+		return Server{}, fmt.Errorf("%s: no command or url", name)
 	}
-	s := Server{Name: name, Command: command, Args: []string{}, Env: map[string]string{}, Enabled: true, Mode: ModeShared, IdleTimeoutSecs: DefaultIdleSecs}
+	s := Server{Name: name, URL: url, Command: command, Args: []string{}, Env: map[string]string{}, Enabled: true, Mode: ModeShared, IdleTimeoutSecs: DefaultIdleSecs}
+	if h, ok := obj["headers"].(map[string]any); ok {
+		s.Headers = map[string]string{}
+		for k, x := range h {
+			s.Headers[k] = scalarString(x)
+		}
+	}
 	switch a := obj["args"].(type) {
 	case nil:
 	case []any:
@@ -198,6 +213,16 @@ func ServerValue(s Server) map[string]any {
 		"name": s.Name, "command": s.Command, "args": args, "env": env,
 		"enabled": s.Enabled, "mode": mode,
 	}
+	if s.URL != "" {
+		v = map[string]any{"name": s.Name, "url": s.URL, "enabled": s.Enabled, "mode": mode}
+		if len(s.Headers) > 0 {
+			h := map[string]any{}
+			for k, x := range s.Headers {
+				h[k] = x
+			}
+			v["headers"] = h
+		}
+	}
 	if s.Cwd != "" {
 		v["cwd"] = s.Cwd
 	}
@@ -209,6 +234,9 @@ func ServerValue(s Server) map[string]any {
 
 // CommandLine is a server's command for people to read.
 func CommandLine(s Server) string {
+	if s.URL != "" {
+		return s.URL
+	}
 	parts := []string{Quote(s.Command)}
 	for _, a := range s.Args {
 		parts = append(parts, Quote(a))
@@ -228,6 +256,14 @@ func Quote(s string) string {
 
 // SameLaunch is true when two entries start the same process.
 func SameLaunch(a, b Server) bool {
+	if a.URL != b.URL || len(a.Headers) != len(b.Headers) {
+		return false
+	}
+	for k, v := range a.Headers {
+		if b.Headers[k] != v {
+			return false
+		}
+	}
 	if a.Command != b.Command || a.Cwd != b.Cwd || len(a.Args) != len(b.Args) || len(a.Env) != len(b.Env) {
 		return false
 	}

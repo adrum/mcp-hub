@@ -284,34 +284,49 @@ func commandWords(line string, args []string) ([]string, error) {
 }
 
 func (a *app) serverAddCmd() *cobra.Command {
-	var env []string
-	var cwd, line string
+	var env, headers []string
+	var cwd, line, url string
 	var idle int
 	var disabled bool
 	cmd := &cobra.Command{
-		Use:   "add NAME [--env K=V]... -- COMMAND [ARGS...]",
-		Short: "Add a server (it starts the first time an agent needs it)",
+		Use:   "add NAME [--env K=V]... (-- COMMAND [ARGS...] | --url URL [--header K=V]...)",
+		Short: "Add a local or remote server (it starts or connects the first time an agent needs it)",
 		Example: "  mcp-hub servers add sentry --env SENTRY_ACCESS_TOKEN=... -- npx -y @sentry/mcp-server\n" +
-			`  mcp-hub servers add blender --command-line "uv run --directory ~/blender-mcp blender-mcp"`,
+			`  mcp-hub servers add blender --command-line "uv run --directory ~/blender-mcp blender-mcp"` + "\n" +
+			"  mcp-hub servers add docs --url https://example.com/mcp --header 'Authorization=Bearer ...'",
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			words, err := commandWords(line, args[1:])
-			if err != nil {
-				return err
-			}
-			if len(words) == 0 {
-				return errors.New("give the command that starts the server, after --")
-			}
 			e, err := envFlags(env)
 			if err != nil {
 				return err
 			}
-			s := protocol.ServerConfig{Name: args[0], Command: words[0], Args: words[1:], Env: e, Cwd: cwd, Enabled: !disabled, Mode: config.ModeShared, IdleTimeoutSecs: idle}
+			h, err := envFlags(headers)
+			if err != nil {
+				return err
+			}
+			s := protocol.ServerConfig{Name: args[0], Env: e, Args: []string{}, Cwd: cwd, Enabled: !disabled, Mode: config.ModeShared, IdleTimeoutSecs: idle}
+			if url != "" {
+				if line != "" || len(args) > 1 {
+					return errors.New("give a command or --url, not both")
+				}
+				s.URL, s.Headers = url, h
+			} else {
+				words, err := commandWords(line, args[1:])
+				if err != nil {
+					return err
+				}
+				if len(words) == 0 {
+					return errors.New("give the command that starts the server after --, or --url for a remote one")
+				}
+				s.Command, s.Args = words[0], words[1:]
+			}
 			return a.edit(protocol.MethodServerAdd, map[string]any{"server": s}, func(path string) (string, error) { return config.AddServer(path, s) })
 		},
 	}
-	cmd.Flags().StringArrayVar(&env, "env", nil, "an environment variable for the server (KEY=VALUE, repeatable)")
-	cmd.Flags().StringVar(&cwd, "cwd", "", "the folder it runs in (default: your home folder)")
+	cmd.Flags().StringArrayVar(&env, "env", nil, "an environment variable for a local server (KEY=VALUE, repeatable)")
+	cmd.Flags().StringArrayVar(&headers, "header", nil, "an HTTP header for a remote server (KEY=VALUE, repeatable)")
+	cmd.Flags().StringVar(&url, "url", "", "a remote (Streamable HTTP) server's URL")
+	cmd.Flags().StringVar(&cwd, "cwd", "", "the folder a local server runs in (default: your home folder)")
 	cmd.Flags().StringVar(&line, "command-line", "", "the command as one string, split like a shell would")
 	cmd.Flags().IntVar(&idle, "idle-timeout", 0, "seconds idle before it's stopped (default 600)")
 	cmd.Flags().BoolVar(&disabled, "disabled", false, "add it turned off")
@@ -319,12 +334,12 @@ func (a *app) serverAddCmd() *cobra.Command {
 }
 
 func (a *app) serverSetCmd() *cobra.Command {
-	var env, unset []string
-	var cwd, line string
+	var env, unset, headers, unsetHeaders []string
+	var cwd, line, url string
 	var idle int
 	cmd := &cobra.Command{
 		Use:   "set NAME [flags] [-- COMMAND [ARGS...]]",
-		Short: "Change a server's command, environment, folder or idle timeout",
+		Short: "Change a server's command or URL, environment, headers, folder or idle timeout",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var p protocol.ServerPatch
@@ -336,10 +351,16 @@ func (a *app) serverSetCmd() *cobra.Command {
 				rest := words[1:]
 				p.Command, p.Args = &words[0], &rest
 			}
+			if cmd.Flags().Changed("url") {
+				p.URL = &url
+			}
 			if p.SetEnv, err = envFlags(env); err != nil {
 				return err
 			}
-			p.UnsetEnv = unset
+			if p.SetHeader, err = envFlags(headers); err != nil {
+				return err
+			}
+			p.UnsetEnv, p.UnsetHeader = unset, unsetHeaders
 			if cmd.Flags().Changed("cwd") {
 				p.Cwd = &cwd
 			}
@@ -352,6 +373,9 @@ func (a *app) serverSetCmd() *cobra.Command {
 	}
 	cmd.Flags().StringArrayVar(&env, "env", nil, "set an environment variable (KEY=VALUE, repeatable)")
 	cmd.Flags().StringArrayVar(&unset, "unset-env", nil, "remove an environment variable (repeatable)")
+	cmd.Flags().StringArrayVar(&headers, "header", nil, "set an HTTP header (KEY=VALUE, repeatable)")
+	cmd.Flags().StringArrayVar(&unsetHeaders, "unset-header", nil, "remove an HTTP header (repeatable)")
+	cmd.Flags().StringVar(&url, "url", "", "the remote server's URL")
 	cmd.Flags().StringVar(&cwd, "cwd", "", "the folder it runs in (\"\" for your home folder)")
 	cmd.Flags().StringVar(&line, "command-line", "", "the new command as one string")
 	cmd.Flags().IntVar(&idle, "idle-timeout", 0, "seconds idle before it's stopped")
@@ -420,6 +444,9 @@ func (a *app) serverShowCmd() *cobra.Command {
 				fmt.Fprintf(w, "idle timeout: %d s\n", s.IdleTimeoutSecs)
 				for _, k := range config.SortedKeys(s.Env) {
 					fmt.Fprintf(w, "env %s=%s\n", k, mask(s.Env[k]))
+				}
+				for _, k := range config.SortedKeys(s.Headers) {
+					fmt.Fprintf(w, "header %s: %s\n", k, mask(s.Headers[k]))
 				}
 			})
 		},

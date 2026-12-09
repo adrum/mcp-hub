@@ -106,6 +106,12 @@ func fingerprint(s config.Server, cwd, pathEnv string) string {
 	for _, k := range config.SortedKeys(s.Env) {
 		b.WriteString("\x00" + k + "=" + s.Env[k])
 	}
+	if s.URL != "" {
+		b.WriteString("\x00url\x00" + s.URL)
+		for _, k := range config.SortedKeys(s.Headers) {
+			b.WriteString("\x00" + k + "=" + s.Headers[k])
+		}
+	}
 	b.WriteString("\x00cwd\x00" + cwd + "\x00bin\x00")
 	if bin := resolveCommand(s.Command, cwd, pathEnv); bin != "" {
 		mtime := ""

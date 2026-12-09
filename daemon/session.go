@@ -3,6 +3,7 @@ package daemon
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -236,6 +237,14 @@ func (h *Hub) callTool(s *Session, id any, params map[string]any) {
 		route, ok = h.catalog().Routes[name]
 	}
 	if !ok {
+		// A server that couldn't start can't list its tools: say why.
+		for _, srv := range h.serverList() {
+			st := srv.snapshot()
+			if st.Tools == nil && st.LastError != "" && strings.HasPrefix(name, Sanitize(srv.Name)+"_") {
+				s.send(protocol.ToolError(id, fmt.Sprintf("%s isn't available: %s", srv.Name, st.LastError)))
+				return
+			}
+		}
 		s.send(protocol.Error(id, protocol.InvalidParams, fmt.Sprintf("unknown tool %q; list the tools again", name)))
 		return
 	}

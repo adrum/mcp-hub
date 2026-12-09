@@ -38,7 +38,7 @@ func TestAgentServersAreManagedAndMovedToTheHub(t *testing.T) {
 	os.WriteFile(filepath.Join(e.userHome(), ".claude.json"), b, 0o644)
 
 	got := agentServers(e, "claude-code")
-	if got["tools"]["shareable"] != true || got["porthole"]["shareable"] != false || got["docs"]["shareable"] != false || got["docs"]["transport"] != "http" {
+	if got["tools"]["shareable"] != true || got["porthole"]["shareable"] != false || got["docs"]["shareable"] != true || got["docs"]["transport"] != "http" {
 		t.Fatal(got)
 	}
 	for name, why := range map[string]string{"boost": "artisan", "repl": "ChatGPT", "herd": "Herd"} {
@@ -68,17 +68,22 @@ func TestAgentServersAreManagedAndMovedToTheHub(t *testing.T) {
 
 	// Move everything shareable from Claude Code to the hub.
 	r := e.cli("agents", "servers", "move", "claude-code", "--all")
-	if r["exitError"] != nil || len(r["results"].([]any)) != 1 || dig(r, "results", 0, "name") != "tools" {
+	if r["exitError"] != nil || len(r["results"].([]any)) != 2 {
 		t.Fatal(r)
 	}
-	if servers := e.cli("servers")["servers"].([]any); len(servers) != 1 || dig(servers[0], "name") != "tools" {
-		t.Fatal(servers)
+	var hubNames []string
+	for _, sv := range e.cli("servers")["servers"].([]any) {
+		hubNames = append(hubNames, dig(sv, "name").(string))
+	}
+	slices.Sort(hubNames)
+	if !slices.Equal(hubNames, []string{"docs", "tools"}) {
+		t.Fatal(hubNames)
 	}
 	after := agentServers(e, "claude-code")
 	if _, ok := after["tools"]; ok {
 		t.Fatal("tools still in Claude Code")
 	}
-	if after["mcp-hub"]["isHub"] != true || after["porthole"] == nil || after["docs"] == nil {
+	if after["mcp-hub"]["isHub"] != true || after["porthole"] == nil || after["docs"] != nil {
 		t.Fatal(after)
 	}
 	if rep := e.cli("agents", "servers", "claude-code"); dig(rep, "agents", 0, "hubAdded") != true {

@@ -640,7 +640,7 @@ func (h *Hub) status() protocol.Status {
 	st.Sessions = len(h.sessionMap)
 	h.mu.Unlock()
 	for _, s := range servers.Servers {
-		if s.PID > 0 {
+		if s.State == "running" {
 			st.Up++
 			st.MemoryKiB += s.MemoryKiB
 		}
@@ -978,7 +978,7 @@ func OfflineServers(cfg *config.Config, l config.Layout) protocol.ServersReport 
 		rep.Skipped = []protocol.Skipped{}
 	}
 	for _, s := range cfg.Servers {
-		st := protocol.ServerState{Name: s.Name, Command: config.CommandLine(s), Enabled: s.Enabled, Mode: s.Mode, State: "stopped", IdleTimeoutSecs: s.IdleTimeoutSecs}
+		st := protocol.ServerState{Name: s.Name, Command: config.CommandLine(s), Enabled: s.Enabled, Mode: s.Mode, State: "stopped", IdleTimeoutSecs: s.IdleTimeoutSecs, Remote: s.URL != ""}
 		if !s.Enabled {
 			st.State = "disabled"
 		}

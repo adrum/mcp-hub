@@ -1,0 +1,248 @@
+package daemon
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/austindrummond/mcp-hub/config"
+	"github.com/austindrummond/mcp-hub/protocol"
+)
+
+// A remote server, over MCP's Streamable HTTP transport. It stands in for a
+// child's stdin: each line the supervisor writes is POSTed, and what comes
+// back (a JSON reply, or a stream of server-sent events) is handed to the
+// same reader path a child's stdout feeds. A GET stream, when the server
+// offers one, carries its own notifications and requests.
+
+var remoteClient = &http.Client{}
+
+type remoteConn struct {
+	url     string
+	headers map[string]string
+	deliver func([]byte)
+	lost    func(why string)
+
+	mu       sync.Mutex
+	session  string
+	protocol string
+	closed   atomic.Bool
+	listen   sync.Once
+	cancel   context.CancelFunc
+	ctx      context.Context
+}
+
+// openRemote connects the supervisor to a remote server. Nothing goes over
+// the wire until the handshake's first request.
+func (s *Server) openRemote(gen uint64, spec config.Server) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	c := &remoteConn{
+		url: spec.URL, headers: spec.Headers, ctx: ctx, cancel: cancel,
+		deliver: func(b []byte) { s.onLine(gen, b) },
+		lost:    func(why string) { s.onExit(gen, why) },
+	}
+	s.mu.Lock()
+	if s.generation != gen || s.phase != phaseStarting {
+		s.mu.Unlock()
+		cancel()
+		return fmt.Errorf("stopped while starting")
+	}
+	s.live, s.startedAt = gen, time.Now()
+	s.mu.Unlock()
+	s.writeMu.Lock()
+	s.writer, s.writeGen = c, gen
+	s.writeMu.Unlock()
+	logf("[%s] connecting to %s", s.Name, spec.URL)
+	return nil
+}
+
+func (c *remoteConn) request(ctx context.Context, method string, body []byte, accept string) (*http.Request, error) {
+	var r io.Reader
+	if body != nil {
+		r = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.url, r)
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range c.headers {
+		req.Header.Set(k, v)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Accept", accept)
+	req.Header.Set("User-Agent", "mcp-hub")
+	c.mu.Lock()
+	if c.session != "" {
+		req.Header.Set("Mcp-Session-Id", c.session)
+	}
+	if c.protocol != "" {
+		req.Header.Set("MCP-Protocol-Version", c.protocol)
+	}
+	c.mu.Unlock()
+	return req, nil
+}
+
+// Write sends one message (one line from the supervisor).
+func (c *remoteConn) Write(p []byte) (int, error) {
+	if c.closed.Load() {
+		return 0, io.ErrClosedPipe
+	}
+	line := append([]byte(nil), bytes.TrimSpace(p)...)
+	go c.post(line)
+	return len(p), nil
+}
+
+func (c *remoteConn) post(line []byte) {
+	v, _ := protocol.Decode(line)
+	msg, _ := v.(map[string]any)
+	kind, method, id := protocol.Classify(msg)
+	fail := func(why string) {
+		if kind == protocol.KindRequest {
+			c.deliver(protocol.Encode(protocol.Error(id, protocol.InternalError, why)))
+		}
+	}
+	req, err := c.request(c.ctx, http.MethodPost, line, "application/json, text/event-stream")
+	if err != nil {
+		fail(err.Error())
+		return
+	}
+	res, err := remoteClient.Do(req)
+	if err != nil {
+		if !c.closed.Load() {
+			fail(fmt.Sprintf("can't reach %s: %v", c.url, err))
+		}
+		return
+	}
+	defer res.Body.Close()
+	if sid := res.Header.Get("Mcp-Session-Id"); sid != "" {
+		c.mu.Lock()
+		c.session = sid
+		c.mu.Unlock()
+	}
+	switch {
+	case res.StatusCode == http.StatusNotFound && method != "initialize" && c.hasSession():
+		// The server forgot the session: start again, as after a crash.
+		c.lost("the remote session expired")
+		return
+	case res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden:
+		fail(fmt.Sprintf("%s refused the hub (HTTP %d): it may need a login (OAuth), which the hub can't do yet, or an API key header", c.url, res.StatusCode))
+		return
+	case res.StatusCode == http.StatusAccepted:
+		return
+	case res.StatusCode >= 300:
+		b, _ := io.ReadAll(io.LimitReader(res.Body, 512))
+		fail(fmt.Sprintf("%s answered HTTP %d: %s", c.url, res.StatusCode, strings.TrimSpace(string(b))))
+		return
+	}
+	if strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
+		c.readEvents(res.Body, method == "initialize")
+		return
+	}
+	b, err := io.ReadAll(res.Body)
+	if err != nil {
+		fail(err.Error())
+		return
+	}
+	if len(bytes.TrimSpace(b)) > 0 {
+		c.receive(b, method == "initialize")
+	}
+}
+
+func (c *remoteConn) hasSession() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.session != ""
+}
+
+// receive hands a reply to the supervisor; after initialize's, it notes the
+// protocol version and opens the server's own stream.
+func (c *remoteConn) receive(b []byte, initialize bool) {
+	if initialize {
+		var r struct {
+			Result struct {
+				ProtocolVersion string `json:"protocolVersion"`
+			} `json:"result"`
+		}
+		if json.Unmarshal(b, &r) == nil && r.Result.ProtocolVersion != "" {
+			c.mu.Lock()
+			c.protocol = r.Result.ProtocolVersion
+			c.mu.Unlock()
+			c.listen.Do(func() { go c.listenLoop() })
+		}
+	}
+	c.deliver(b)
+}
+
+// readEvents passes each server-sent event's data on.
+func (c *remoteConn) readEvents(r io.Reader, initialize bool) {
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	var data []string
+	for sc.Scan() {
+		line := sc.Text()
+		switch {
+		case line == "":
+			if len(data) > 0 {
+				c.receive([]byte(strings.Join(data, "\n")), initialize)
+				data = nil
+			}
+		case strings.HasPrefix(line, "data:"):
+			data = append(data, strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
+		}
+	}
+	if len(data) > 0 {
+		c.receive([]byte(strings.Join(data, "\n")), initialize)
+	}
+}
+
+// listenLoop keeps a GET stream open for the server's own messages (list
+// changes, requests), when it offers one.
+func (c *remoteConn) listenLoop() {
+	for failures := 0; failures < 5 && !c.closed.Load(); {
+		req, err := c.request(c.ctx, http.MethodGet, nil, "text/event-stream")
+		if err != nil {
+			return
+		}
+		res, err := remoteClient.Do(req)
+		if err != nil {
+			failures++
+			time.Sleep(time.Duration(failures) * 2 * time.Second)
+			continue
+		}
+		if res.StatusCode != http.StatusOK || !strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
+			res.Body.Close()
+			return // no stream offered (405, say)
+		}
+		c.readEvents(res.Body, false)
+		res.Body.Close()
+		failures = 0
+	}
+}
+
+// Close ends the session (the supervisor stopped the server).
+func (c *remoteConn) Close() error {
+	if c.closed.Swap(true) {
+		return nil
+	}
+	c.cancel()
+	if c.hasSession() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if req, err := c.request(ctx, http.MethodDelete, nil, "application/json"); err == nil {
+			if res, err := remoteClient.Do(req); err == nil {
+				res.Body.Close()
+			}
+		}
+	}
+	return nil
+}

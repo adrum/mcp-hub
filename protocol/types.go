@@ -54,7 +54,11 @@ type Status struct {
 
 // ServerConfig is one server as the config file holds it.
 type ServerConfig struct {
-	Name            string            `json:"name"`
+	Name string `json:"name"`
+	// Command starts a local (stdio) server; URL names a remote
+	// (Streamable HTTP) one instead, with Headers sent on every request.
+	URL             string            `json:"url,omitempty"`
+	Headers         map[string]string `json:"headers,omitempty"`
 	Command         string            `json:"command"`
 	Args            []string          `json:"args"`
 	Env             map[string]string `json:"env"`
@@ -66,6 +70,9 @@ type ServerConfig struct {
 
 // ServerPatch changes some of a server's settings; nil fields stay.
 type ServerPatch struct {
+	URL             *string            `json:"url,omitempty"`
+	SetHeader       map[string]string  `json:"setHeader,omitempty"`
+	UnsetHeader     []string           `json:"unsetHeader,omitempty"`
 	Command         *string            `json:"command,omitempty"`
 	Args            *[]string          `json:"args,omitempty"`
 	Env             *map[string]string `json:"env,omitempty"`
@@ -83,7 +90,9 @@ type ServerState struct {
 	Enabled bool   `json:"enabled"`
 	Mode    string `json:"mode"`
 	// State: disabled, stopped, starting, running, backoff or failed.
-	State     string `json:"state"`
+	State string `json:"state"`
+	// Remote: a Streamable HTTP server the hub connects to.
+	Remote    bool   `json:"remote,omitempty"`
 	PID       int    `json:"pid,omitempty"`
 	BackoffMs int64  `json:"backoffMs,omitempty"`
 	MemoryKiB int64  `json:"memoryKiB,omitempty"`
@@ -364,6 +373,9 @@ type AgentServer struct {
 	// why.
 	Shareable bool   `json:"shareable"`
 	Why       string `json:"why,omitempty"`
+	// Caution is worth knowing before moving it (a remote server that
+	// needs an OAuth login won't work through the hub yet).
+	Caution string `json:"caution,omitempty"`
 }
 
 // AgentServers is one agent's MCP servers.

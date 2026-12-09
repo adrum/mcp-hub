@@ -188,6 +188,25 @@ func UpdateServer(path, name string, p protocol.ServerPatch) (string, error) {
 		}
 		if p.Command != nil {
 			e["command"] = *p.Command
+			delete(e, "url")
+		}
+		if p.URL != nil {
+			e["url"] = *p.URL
+			delete(e, "command")
+			delete(e, "args")
+		}
+		if len(p.SetHeader) > 0 || len(p.UnsetHeader) > 0 {
+			h, _ := e["headers"].(map[string]any)
+			if h == nil {
+				h = map[string]any{}
+			}
+			for k, v := range p.SetHeader {
+				h[k] = v
+			}
+			for _, k := range p.UnsetHeader {
+				delete(h, k)
+			}
+			e["headers"] = h
 		}
 		if p.Args != nil {
 			args := make([]any, len(*p.Args))

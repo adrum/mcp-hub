@@ -305,6 +305,59 @@ func (s *Server) ensureRunning() error {
 func (s *Server) start(gen uint64) error {
 	spec := s.Spec()
 	l := launchOf(spec)
+	if spec.URL != "" {
+		if err := s.openRemote(gen, spec); err != nil {
+			return err
+		}
+	} else if err := s.openProcess(gen, spec, l); err != nil {
+		return err
+	}
+
+	init, rerr := s.request(gen, "initialize", map[string]any{
+		"protocolVersion": childProtocol,
+		// No roots: a shared server has no single project. Sampling and
+		// elicitation go to the session whose call is running.
+		"capabilities": map[string]any{"sampling": map[string]any{}, "elicitation": map[string]any{}},
+		"clientInfo":   map[string]any{"name": "mcp-hub", "version": s.hub.opts.Version},
+	}, startTimeout)
+	if rerr != nil {
+		return errors.New(rerr.Message)
+	}
+	if err := s.send(gen, protocol.Notification("notifications/initialized", map[string]any{})); err != nil {
+		return err
+	}
+	tools, rerr := s.pages(gen, "tools/list", "tools", nil, startTimeout)
+	if rerr != nil {
+		return errors.New(rerr.Message)
+	}
+	caps, _ := init["capabilities"].(map[string]any)
+	skills := s.listSkills(gen, caps)
+	entry := newEntry(fingerprint(spec, l.cwd, l.pathEnv), init, tools, skills)
+	if err := saveCache(s.cacheDir, s.Name, entry); err != nil {
+		logf("[%s] %v", s.Name, err)
+	}
+	s.mu.Lock()
+	s.info = entry
+	if s.live != gen || s.phase != phaseStarting {
+		s.mu.Unlock()
+		return errors.New("exited during startup")
+	}
+	s.phase = phaseRunning
+	s.lastUsed = time.Now()
+	s.primeFailed = false
+	s.notify()
+	s.mu.Unlock()
+	if skills != nil {
+		logf("[%s] ready with %d tools and %d skills", s.Name, len(entry.Tools), len(skills))
+	} else {
+		logf("[%s] ready with %d tools", s.Name, len(entry.Tools))
+	}
+	s.hub.rebuildCatalog()
+	return nil
+}
+
+// openProcess starts a local server and wires its stdio to the hub.
+func (s *Server) openProcess(gen uint64, spec config.Server, l launchSpec) error {
 	program := resolveCommand(spec.Command, l.cwd, l.pathEnv)
 	if program == "" {
 		program = spec.Command
@@ -367,47 +420,6 @@ func (s *Server) start(gen uint64) error {
 			logf("[%s] %s", s.Name, sc.Text())
 		}
 	}()
-
-	init, rerr := s.request(gen, "initialize", map[string]any{
-		"protocolVersion": childProtocol,
-		// No roots: a shared server has no single project. Sampling and
-		// elicitation go to the session whose call is running.
-		"capabilities": map[string]any{"sampling": map[string]any{}, "elicitation": map[string]any{}},
-		"clientInfo":   map[string]any{"name": "mcp-hub", "version": s.hub.opts.Version},
-	}, startTimeout)
-	if rerr != nil {
-		return errors.New(rerr.Message)
-	}
-	if err := s.send(gen, protocol.Notification("notifications/initialized", map[string]any{})); err != nil {
-		return err
-	}
-	tools, rerr := s.pages(gen, "tools/list", "tools", nil, startTimeout)
-	if rerr != nil {
-		return errors.New(rerr.Message)
-	}
-	caps, _ := init["capabilities"].(map[string]any)
-	skills := s.listSkills(gen, caps)
-	entry := newEntry(fingerprint(spec, l.cwd, l.pathEnv), init, tools, skills)
-	if err := saveCache(s.cacheDir, s.Name, entry); err != nil {
-		logf("[%s] %v", s.Name, err)
-	}
-	s.mu.Lock()
-	s.info = entry
-	if s.live != gen || s.phase != phaseStarting {
-		s.mu.Unlock()
-		return errors.New("exited during startup")
-	}
-	s.phase = phaseRunning
-	s.lastUsed = time.Now()
-	s.primeFailed = false
-	s.notify()
-	s.mu.Unlock()
-	if skills != nil {
-		logf("[%s] ready with %d tools and %d skills", s.Name, len(entry.Tools), len(skills))
-	} else {
-		logf("[%s] ready with %d tools", s.Name, len(entry.Tools))
-	}
-	s.hub.rebuildCatalog()
 	return nil
 }
 
@@ -1086,7 +1098,7 @@ func (s *Server) snapshot() protocol.ServerState {
 	defer s.mu.Unlock()
 	st := protocol.ServerState{
 		Name: s.Name, Command: config.CommandLine(s.spec), Enabled: s.spec.Enabled, Mode: s.spec.Mode,
-		PID: s.pid, Sessions: len(s.users), LastCall: s.lastCall, Restarts: s.restarts,
+		PID: s.pid, Remote: s.spec.URL != "", Sessions: len(s.users), LastCall: s.lastCall, Restarts: s.restarts,
 		LastError: s.lastError, Cached: s.info != nil, IdleTimeoutSecs: s.spec.IdleTimeoutSecs,
 	}
 	switch {

@@ -44,14 +44,17 @@ func (a *app) agentReport(ag agents.Agent) (protocol.AgentServers, error) {
 		}
 		if hs, ok := cfg.Server(s.Name); ok {
 			s.InHub = true
-			s.SameAsHub = s.Transport == "stdio" && config.SameLaunch(hs, asConfig(s))
+			s.SameAsHub = (s.Transport == "stdio" || s.Transport == "http") && config.SameLaunch(hs, asConfig(s))
 		}
 		why, blocked := config.NotShareable[s.Name]
 		switch {
 		case s.IsHub:
 			s.Why = "this is MCP Hub"
-		case s.Transport != "stdio":
-			s.Why = "remote servers stay in the agent; the hub runs local (stdio) servers"
+		case s.Transport != "stdio" && s.Transport != "http":
+			s.Why = "the hub connects to remote servers over Streamable HTTP, not " + s.Transport
+		case s.Transport == "http":
+			s.Shareable = true
+			s.Caution = "If it needs a login (OAuth), it won't work through the hub yet; API keys in headers do."
 		case blocked:
 			s.Why = why
 		default:
@@ -110,6 +113,9 @@ func asConfig(s protocol.AgentServer) config.Server {
 	args := s.Args
 	if args == nil {
 		args = []string{}
+	}
+	if s.Transport == "http" {
+		return config.Server{Name: s.Name, URL: s.URL, Headers: s.Headers, Args: []string{}, Env: map[string]string{}, Enabled: true, Mode: config.ModeShared}
 	}
 	return config.Server{Name: s.Name, Command: s.Command, Args: args, Env: env, Cwd: s.Cwd, Enabled: true, Mode: config.ModeShared}
 }
