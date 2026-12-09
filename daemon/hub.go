@@ -833,12 +833,12 @@ func errorText(err error) string {
 }
 
 type nameParams struct {
-	Name    string               `json:"name"`
-	Enabled *bool                `json:"enabled"`
-	Patch   protocol.ServerPatch `json:"patch"`
+	Name    string                `json:"name"`
+	Enabled *bool                 `json:"enabled"`
+	Patch   protocol.ServerPatch  `json:"patch"`
 	Server  protocol.ServerConfig `json:"server"`
-	Path    string               `json:"path"`
-	Skill   string               `json:"skill"`
+	Path    string                `json:"path"`
+	Skill   string                `json:"skill"`
 }
 
 // edited applies a config edit, reloads at once, and answers with its

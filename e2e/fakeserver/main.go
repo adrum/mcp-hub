@@ -45,11 +45,11 @@ type fake struct {
 	prefix   string
 	page     int
 
-	mu     sync.Mutex
-	out    *bufio.Writer
-	tools  []string
-	skills []string
-	asks   map[string]chan map[string]any
+	mu      sync.Mutex
+	out     *bufio.Writer
+	tools   []string
+	skills  []string
+	asks    map[string]chan map[string]any
 	nextAsk int
 }
 

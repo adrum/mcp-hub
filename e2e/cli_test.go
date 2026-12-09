@@ -131,7 +131,9 @@ func TestStatusWatchStreamsSnapshots(t *testing.T) {
 			}
 		}
 	}
-	next(func(m map[string]any) bool { return dig(m, "status", "running") != true && len(dig(m, "servers", "servers").([]any)) == 1 })
+	next(func(m map[string]any) bool {
+		return dig(m, "status", "running") != true && len(dig(m, "servers", "servers").([]any)) == 1
+	})
 	e.startDaemon()
 	next(func(m map[string]any) bool { return dig(m, "status", "running") == true })
 	s := e.shim()

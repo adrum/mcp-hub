@@ -573,7 +573,9 @@ func Update(h Home, names []string) ([]protocol.SkillResult, error) {
 		}
 	}()
 	results := []protocol.SkillResult{}
-	fail := func(n, why string) { results = append(results, protocol.SkillResult{Name: n, Status: "failed", Error: why}) }
+	fail := func(n, why string) {
+		results = append(results, protocol.SkillResult{Name: n, Status: "failed", Error: why})
+	}
 	for _, n := range names {
 		e := l.entry(n)
 		if e == nil {
