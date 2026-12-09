@@ -395,7 +395,7 @@ fn save_agent_edit(st: &mut State, tx: &mut Tx) {
         argv.push("--url".into());
         argv.push(e.url.text.trim().to_string());
     } else {
-        if let Err(msg) = super::env_args(&e.env.text, &mut argv) {
+        if let Err(msg) = super::pairs_args(&e.env.text, "--env", &mut argv) {
             return toast(st, tx, msg, true);
         }
         argv.push("--command-line".into());
@@ -492,6 +492,9 @@ fn agent_server_row(l: Look, st: &State, agent: &str, sv: &Value) -> El {
         title = title.child(chip(p, "Off", p.secondary));
     }
     let mut info = col().grow(1.0).shrink().gap(2.0).child(title).child(text(what).font(mono(11.0, 450.0)).color(p.secondary).truncate());
+    if b(sv, &["shareable"]) && !s(sv, &["caution"]).is_empty() {
+        info = info.child(text(s(sv, &["caution"]).to_string()).w_full().wrap().font(font(11.0, 450.0).lh(14.0)).color(p.orange));
+    }
     if !b(sv, &["shareable"]) && !b(sv, &["isHub"]) {
         info = info.child(text(format!("Stays in the agent: {}", s(sv, &["why"]))).w_full().wrap().font(font(11.0, 450.0).lh(14.0)).color(p.tertiary));
     }

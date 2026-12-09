@@ -71,6 +71,9 @@ pub struct AgentEdit {
 /// The server being edited.
 struct Editing {
     name: String,
+    /// A remote server: a URL and headers instead of a command and env.
+    remote: bool,
+    url: TextEdit,
     command: TextEdit,
     env: TextEdit,
     idle: TextEdit,
@@ -92,6 +95,8 @@ struct State {
     add_name: TextEdit,
     add_command: TextEdit,
     add_env: TextEdit,
+    add_remote: bool,
+    add_url: TextEdit,
     editing: Option<Editing>,
     removing: Option<String>,
     // Skills
@@ -222,22 +227,27 @@ fn copy(st: &mut State, tx: &mut Tx, what: &str, done: &str) {
     }
 }
 
-fn env_args(env: &str, out: &mut Vec<String>) -> Result<Vec<String>, String> {
+/// KEY=VALUE lines as repeated flags (--env, --header); the keys given.
+fn pairs_args(text: &str, flag: &str, out: &mut Vec<String>) -> Result<Vec<String>, String> {
     let mut keys = Vec::new();
-    for line in env.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
         let Some((k, _)) = line.split_once('=') else {
-            return Err(format!("Write environment variables as KEY=VALUE, not {line:?}"));
+            return Err(format!("Write one KEY=VALUE per line, not {line:?}"));
         };
         keys.push(k.trim().to_string());
-        out.push("--env".into());
+        out.push(flag.into());
         out.push(line.to_string());
     }
     Ok(keys)
 }
 
 fn add_server(st: &mut State, _tx: &mut Tx) {
-    let mut argv = args(&["servers", "add", st.add_name.text.trim(), "--command-line", st.add_command.text.trim()]);
-    if let Err(e) = env_args(&st.add_env.text, &mut argv) {
+    let (mut argv, flag) = if st.add_remote {
+        (args(&["servers", "add", st.add_name.text.trim(), "--url", st.add_url.text.trim()]), "--header")
+    } else {
+        (args(&["servers", "add", st.add_name.text.trim(), "--command-line", st.add_command.text.trim()]), "--env")
+    };
+    if let Err(e) = pairs_args(&st.add_env.text, flag, &mut argv) {
         st.toast = None;
         st.toast_seq += 1;
         st.toast = Some(Toast { text: e, failed: true, seq: st.toast_seq, until: Instant::now() + TOAST_FOR });
@@ -248,6 +258,7 @@ fn add_server(st: &mut State, _tx: &mut Tx) {
             st.adding = false;
             st.add_name = TextEdit::new("");
             st.add_command = TextEdit::new("");
+            st.add_url = TextEdit::new("");
             st.add_env = TextEdit::new("");
             toast(st, tx, cli::message(&v, "Added"), false);
         }
@@ -261,7 +272,8 @@ fn start_edit(st: &mut State, name: String) {
         Ok(v) => {
             let mut cmd = vec![cli::quote(s(&v, &["command"]))];
             cmd.extend(list(&v, &["args"]).iter().filter_map(Value::as_str).map(cli::quote));
-            let env = v.get("env").and_then(Value::as_object).cloned().unwrap_or_default();
+            let remote = !s(&v, &["url"]).is_empty();
+            let env = v.get(if remote { "headers" } else { "env" }).and_then(Value::as_object).cloned().unwrap_or_default();
             let mut keys: Vec<String> = env.keys().cloned().collect();
             keys.sort();
             let env_text = keys
@@ -271,7 +283,9 @@ fn start_edit(st: &mut State, name: String) {
                 .join("\n");
             st.editing = Some(Editing {
                 name,
-                command: TextEdit::new(cmd.join(" ")),
+                remote,
+                url: TextEdit::new(s(&v, &["url"])),
+                command: TextEdit::new(if remote { String::new() } else { cmd.join(" ") }),
                 env: TextEdit::new(env_text),
                 idle: TextEdit::new(n(&v, &["idleTimeoutSecs"]).to_string()),
                 keys,
@@ -283,18 +297,22 @@ fn start_edit(st: &mut State, name: String) {
 
 fn save_edit(st: &mut State, tx: &mut Tx) {
     let Some(e) = &st.editing else { return };
-    let mut argv = args(&["servers", "set", &e.name, "--command-line", e.command.text.trim()]);
+    let (mut argv, flag, unset) = if e.remote {
+        (args(&["servers", "set", &e.name, "--url", e.url.text.trim()]), "--header", "--unset-header")
+    } else {
+        (args(&["servers", "set", &e.name, "--command-line", e.command.text.trim()]), "--env", "--unset-env")
+    };
     if let Ok(idle) = e.idle.text.trim().parse::<u64>() {
         argv.push("--idle-timeout".into());
         argv.push(idle.to_string());
     }
-    let kept = match env_args(&e.env.text, &mut argv) {
+    let kept = match pairs_args(&e.env.text, flag, &mut argv) {
         Ok(k) => k,
         Err(msg) => return toast(st, tx, msg, true),
     };
     for k in &e.keys {
         if !kept.contains(k) {
-            argv.push("--unset-env".into());
+            argv.push(unset.into());
             argv.push(k.clone());
         }
     }
@@ -839,7 +857,7 @@ fn server_row(p: Palette, st: &State, srv: &Value) -> El {
     let hub_running = b(&st.snap, &["status", "running"]);
     let (state, color) = state_of(p, hub_running, srv);
     let enabled = b(srv, &["enabled"]);
-    let running = n(srv, &["pid"]) > 0;
+    let running = s(srv, &["state"]) == "running";
     let mut meta = Vec::new();
     if running {
         if n(srv, &["memoryKiB"]) > 0 {
@@ -868,7 +886,8 @@ fn server_row(p: Palette, st: &State, srv: &Value) -> El {
                 .center_y()
                 .child(text(name.clone()).font(font(13.0, 600.0)).color(if enabled { p.text } else { p.secondary }))
                 .child(live_dot(color, n(srv, &["inFlight"]) > 0))
-                .child(text(state).font(font(11.0, 600.0)).color(color)),
+                .child(text(state).font(font(11.0, 600.0)).color(color))
+                .child(if b(srv, &["remote"]) { chip(p, "Remote", p.accent) } else { el() }),
         )
         .child(text(meta.join(" · ")).font(font(11.5, 450.0).features("tnum")).color(p.secondary).wrap());
     let command = s(srv, &["command"]).to_string();
@@ -948,8 +967,16 @@ fn edit_form(p: Palette, st: &State, e: &Editing) -> El {
         .pl(56.0)
         .gap(10.0)
         .transition(Transition::opacity())
-        .child(labeled(p, "Command", field(p, &e.command, "edit-command", "command and arguments", |st| &mut st.editing.as_mut().unwrap().command, None)))
-        .child(labeled(p, "Environment (one KEY=VALUE per line)", area(p, &e.env, "edit-env", "API_KEY=...", |st| &mut st.editing.as_mut().unwrap().env)))
+        .child(if e.remote {
+            labeled(p, "URL", field(p, &e.url, "edit-url", "https://example.com/mcp", |st| &mut st.editing.as_mut().unwrap().url, None))
+        } else {
+            labeled(p, "Command", field(p, &e.command, "edit-command", "command and arguments", |st| &mut st.editing.as_mut().unwrap().command, None))
+        })
+        .child(labeled(
+            p,
+            if e.remote { "Headers (one KEY=VALUE per line)" } else { "Environment (one KEY=VALUE per line)" },
+            area(p, &e.env, "edit-env", if e.remote { "Authorization=Bearer ..." } else { "API_KEY=..." }, |st| &mut st.editing.as_mut().unwrap().env),
+        ))
         .child(labeled(p, "Stop after idle (seconds)", row().w(160.0).child(field(p, &e.idle, "edit-idle", "600", |st| &mut st.editing.as_mut().unwrap().idle, None))))
         .child(
             row()
@@ -959,6 +986,33 @@ fn edit_form(p: Palette, st: &State, e: &Editing) -> El {
                 .child(button(p, "Cancel", false).on_press(|st: &mut State| st.editing = None))
                 .child(busy_button(p, st, &save_key, "Save", true).map_or_else(|| spinner(p, 16.0), |b| b.on_press_tx(save_edit))),
         )
+}
+
+/// Local (a command) or Remote (a URL) for the add form.
+fn kind_toggle(p: Palette, remote: bool) -> El {
+    let seg = |label: &'static str, on: bool, value: bool| {
+        row()
+            .key(format!("add-kind-{label}"))
+            .h(22.0)
+            .px(10.0)
+            .radius(6.0)
+            .center()
+            .fill(if on { p.group } else { Color::TRANSPARENT })
+            .hover(p.ink.alpha(0.05))
+            .role("tab")
+            .checked(on)
+            .label(label)
+            .child(text(label).font(font(11.5, if on { 620.0 } else { 520.0 })).color(if on { p.text } else { p.secondary }))
+            .on_press(move |st: &mut State| st.add_remote = value)
+    };
+    row()
+        .padding(2.0)
+        .gap(2.0)
+        .radius(8.0)
+        .fill(p.ink.alpha(if p.dark { 0.08 } else { 0.05 }))
+        .role("tablist")
+        .child(seg("Local", !remote, false))
+        .child(seg("Remote", remote, true))
 }
 
 fn add_form(p: Palette, st: &State) -> El {
@@ -971,11 +1025,26 @@ fn add_form(p: Palette, st: &State) -> El {
         .fill(p.group)
         .border(0.5, p.hairline)
         .transition(Transition::opacity().combined(Transition::scale(0.98)))
-        .child(text("Add an MCP server").font(font(13.0, 650.0)).color(p.text))
-        .child(note(p, "It starts the first time an agent calls it, and every session shares the one process."))
+        .child(row().w_full().center_y().child(text("Add an MCP server").font(font(13.0, 650.0)).color(p.text)).child(spacer()).child(kind_toggle(p, st.add_remote)))
+        .child(note(
+            p,
+            if st.add_remote {
+                "The hub connects to it over Streamable HTTP the first time an agent calls it, and every session shares the connection. Put API keys in headers; servers that need an OAuth sign-in don't work through the hub yet."
+            } else {
+                "It starts the first time an agent calls it, and every session shares the one process."
+            },
+        ))
         .child(labeled(p, "Name", field(p, &st.add_name, "add-name", "sentry", |st| &mut st.add_name, None)))
-        .child(labeled(p, "Command", field(p, &st.add_command, "add-command", "npx -y @sentry/mcp-server", |st| &mut st.add_command, Some(add_server))))
-        .child(labeled(p, "Environment (optional, one KEY=VALUE per line)", area(p, &st.add_env, "add-env", "SENTRY_ACCESS_TOKEN=...", |st| &mut st.add_env)))
+        .child(if st.add_remote {
+            labeled(p, "URL", field(p, &st.add_url, "add-url", "https://example.com/mcp", |st| &mut st.add_url, Some(add_server)))
+        } else {
+            labeled(p, "Command", field(p, &st.add_command, "add-command", "npx -y @sentry/mcp-server", |st| &mut st.add_command, Some(add_server)))
+        })
+        .child(if st.add_remote {
+            labeled(p, "Headers (optional, one KEY=VALUE per line)", area(p, &st.add_env, "add-env", "Authorization=Bearer ...", |st| &mut st.add_env))
+        } else {
+            labeled(p, "Environment (optional, one KEY=VALUE per line)", area(p, &st.add_env, "add-env", "SENTRY_ACCESS_TOKEN=...", |st| &mut st.add_env))
+        })
         .child(
             row()
                 .w_full()
@@ -1840,6 +1909,8 @@ fn new_state(me: AppHandle<State>) -> State {
         add_name: TextEdit::new(""),
         add_command: TextEdit::new(""),
         add_env: TextEdit::new(""),
+        add_remote: false,
+        add_url: TextEdit::new(""),
         editing: None,
         removing: None,
         browse: TextEdit::new(""),
