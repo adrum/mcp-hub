@@ -63,6 +63,16 @@ glyph!(
     "/>",
 );
 
+glyph!(
+    SHIELD,
+    "shield",
+    r#"<path d="M12 3.6 5.2 6.2v5.2c0 4.2 2.9 7.6 6.8 9 3.9-1.4 6.8-4.8 6.8-9V6.2Z""#,
+    stroke!(),
+    r#"/><path d="m9.2 12 2 2 3.8-4""#,
+    stroke!(),
+    "/>",
+);
+
 // Setup.
 glyph!(
     TERMINAL,

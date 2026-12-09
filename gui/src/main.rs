@@ -73,6 +73,12 @@ struct State {
     editing: Option<Editing>,
     removing: Option<String>,
     // Skills
+    /// Searching skills.sh.
+    browse: TextEdit,
+    found: Option<Value>,
+    /// Audits by skills.sh id, loaded when a result is opened.
+    audits: std::collections::BTreeMap<String, Value>,
+    open_audit: Option<String>,
     source: TextEdit,
     /// What `skills add --list` found in the source.
     preview: Option<Value>,
@@ -230,6 +236,157 @@ fn find_skills(st: &mut State, _tx: &mut Tx) {
         }
         Err(e) => toast(st, tx, e, true),
     });
+}
+
+fn search_skills(st: &mut State, _tx: &mut Tx) {
+    let q = st.browse.text.trim().to_string();
+    if q.chars().count() < 2 {
+        return;
+    }
+    let mut argv = args(&["skills", "find"]);
+    argv.extend(q.split_whitespace().map(str::to_string));
+    run(st, "browse", argv, |st, tx, r| match r {
+        Ok(v) => {
+            st.open_audit = None;
+            st.found = Some(v);
+        }
+        Err(e) => toast(st, tx, e, true),
+    });
+}
+
+fn toggle_audits(st: &mut State, id: String) {
+    if st.open_audit.as_deref() == Some(id.as_str()) {
+        st.open_audit = None;
+        return;
+    }
+    st.open_audit = Some(id.clone());
+    if st.audits.contains_key(&id) {
+        return;
+    }
+    let key = format!("audit-{id}");
+    run(st, &key, args(&["skills", "audit", &id]), move |st, tx, r| match r {
+        Ok(v) => {
+            st.audits.insert(id, v);
+        }
+        Err(e) => toast(st, tx, e, true),
+    });
+}
+
+fn install_found(st: &mut State, source: String, skill: String) {
+    let key = format!("get-{source}/{skill}");
+    run(st, &key, args(&["skills", "add", &source, "--skill", &skill, "-y"]), move |st, tx, r| match r {
+        Ok(_) => {
+            if let Some(found) = st.found.as_mut().and_then(|f| f.get_mut("skills")).and_then(Value::as_array_mut) {
+                for f in found.iter_mut() {
+                    if f["source"] == source.as_str() && f["skillId"] == skill.as_str() {
+                        f["installed"] = Value::Bool(true);
+                    }
+                }
+            }
+            toast(st, tx, format!("Installed {skill}"), false);
+        }
+        Err(e) => toast(st, tx, e, true),
+    });
+}
+
+fn installs(count: u64) -> String {
+    match count {
+        1_000_000.. => format!("{:.1}M installs", count as f64 / 1e6).replace(".0M", "M"),
+        1_000.. => format!("{:.1}K installs", count as f64 / 1e3).replace(".0K", "K"),
+        _ => plural(count, "install", "installs"),
+    }
+}
+
+fn audit_color(p: Palette, status: &str) -> Color {
+    match status {
+        "pass" => p.green,
+        "warn" => p.orange,
+        "fail" => p.red,
+        _ => p.secondary,
+    }
+}
+
+fn found_row(p: Palette, st: &State, f: &Value) -> El {
+    let id = s(f, &["id"]).to_string();
+    let skill = s(f, &["skillId"]).to_string();
+    let source = s(f, &["source"]).to_string();
+    let get_key = format!("get-{source}/{skill}");
+    let action = if b(f, &["installed"]) {
+        chip(p, "Installed", p.green)
+    } else if st.busy.contains(&get_key) {
+        spinner(p, 16.0)
+    } else {
+        let (src, sk) = (source.clone(), skill.clone());
+        button(p, "Install", true).on_press(move |st: &mut State| install_found(st, src.clone(), sk.clone()))
+    };
+    let open = st.open_audit.as_deref() == Some(id.as_str());
+    let audit_id = id.clone();
+    let audits_btn = if st.busy.contains(&format!("audit-{id}")) {
+        spinner(p, 16.0)
+    } else {
+        glyph_button(p, format!("audits-{id}"), &glyphs::SHIELD, format!("Security audits of {skill}"))
+            .on_press(move |st: &mut State| toggle_audits(st, audit_id.clone()))
+    };
+    let mut card = col().w_full().child(
+        row()
+            .key(format!("found-{id}"))
+            .w_full()
+            .px(14.0)
+            .py(10.0)
+            .gap(12.0)
+            .center_y()
+            .child(tile(&glyphs::BOOK, hue_of(&source), 0.13, 28.0))
+            .child(
+                col()
+                    .grow(1.0)
+                    .shrink()
+                    .gap(2.0)
+                    .child(text(s(f, &["name"]).to_string()).font(font(13.0, 600.0)).color(p.text))
+                    .child(text(format!("{source} · {}", installs(n(f, &["installs"])))).font(font(11.5, 450.0).features("tnum")).color(p.secondary).truncate()),
+            )
+            .child(audits_btn)
+            .child(action),
+    );
+    if open && let Some(a) = st.audits.get(&id) {
+        let list = list(a, &["audits"]);
+        let mut lines = col().w_full().px(14.0).pl(54.0).pb(12.0).gap(6.0);
+        if list.is_empty() {
+            lines = lines.child(note(p, "No security audits yet. skills.sh audits a skill after its first install."));
+        }
+        for au in list {
+            let status = s(au, &["status"]);
+            let risk = match s(au, &["riskLevel"]).to_lowercase().as_str() {
+                "" => String::new(),
+                "none" => " · no known risk".into(),
+                "safe" => " · safe".into(),
+                r => format!(" · {r} risk"),
+            };
+            lines = lines.child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .child(chip(p, status, audit_color(p, status)))
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .shrink()
+                            .gap(1.0)
+                            .child(text(format!("{}{risk}", s(au, &["provider"]))).font(font(12.0, 600.0)).color(p.text))
+                            .child(text(s(au, &["summary"]).to_string()).w_full().wrap().max_lines(3).font(font(11.5, 450.0).lh(15.0)).color(p.secondary)),
+                    ),
+            );
+        }
+        let url = s(f, &["url"]).to_string();
+        lines = lines.child(
+            row().w_full().child(spacer()).child(button(p, "Open on skills.sh", false).on_press_tx(move |st: &mut State, tx| {
+                if std::process::Command::new("/usr/bin/open").arg(&url).status().map(|s| !s.success()).unwrap_or(true) {
+                    toast(st, tx, "Can't open the browser", true);
+                }
+            })),
+        );
+        card = card.child(lines);
+    }
+    card
 }
 
 fn install_picked(st: &mut State, _tx: &mut Tx) {
@@ -787,8 +944,38 @@ fn skills_page(p: Palette, st: &State) -> El {
     let skills = &st.snap["skills"];
     let mut page = col().w_full().gap(18.0);
 
+    // Browse skills.sh
+    let search_btn = busy_button(p, st, "browse", "Search", true).map_or_else(|| spinner(p, 16.0), |b| b.on_press_tx(search_skills));
+    let mut browse = col()
+        .w_full()
+        .gap(10.0)
+        .child(section(p, "Browse skills.sh", el()))
+        .child(note(p, "Search the open skills directory. Check a skill's security audits before you install it."))
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(el().grow(1.0).child(field(p, &st.browse, "browse-query", "react native, deploy, testing…", |st| &mut st.browse, Some(search_skills))))
+                .child(search_btn),
+        );
+    if let Some(found) = &st.found {
+        let hits = list(found, &["skills"]);
+        if hits.is_empty() {
+            browse = browse.child(note(p, &format!("Nothing on skills.sh matches \u{201c}{}\u{201d}.", s(found, &["query"]))));
+        } else {
+            browse = browse
+                .child(group(p, hits.iter().map(|f| found_row(p, st, f)).collect(), 54.0))
+                .child(row().w_full().child(spacer()).child(button(p, "Clear", false).on_press(|st: &mut State| {
+                    st.found = None;
+                    st.open_audit = None;
+                })));
+        }
+    }
+    page = page.child(browse);
+
     // Install
-    let mut install = col().w_full().gap(10.0).child(section(p, "Install skills", el()));
+    let mut install = col().w_full().gap(10.0).child(section(p, "Install from a source", el()));
     let find_btn = busy_button(p, st, "preview", "Find Skills", true).map_or_else(|| spinner(p, 16.0), |b| b.on_press_tx(find_skills));
     install = install
         .child(note(p, "From a GitHub repo (owner/repo), any git URL, or a folder on this Mac. Skills install where npx skills puts them, for Claude Code, Codex and every agent through the hub."))
@@ -1449,6 +1636,10 @@ fn main() {
             add_env: TextEdit::new(""),
             editing: None,
             removing: None,
+            browse: TextEdit::new(""),
+            found: None,
+            audits: std::collections::BTreeMap::new(),
+            open_audit: None,
             source: TextEdit::new(""),
             preview: None,
             picked: BTreeSet::new(),
