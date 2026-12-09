@@ -1315,7 +1315,15 @@ fn installed_row(p: Palette, st: &State, i: &Value) -> El {
         "app" => "bundled with an app".to_string(),
         _ => "added by hand".to_string(),
     };
-    let mut trailing = row().gap(10.0).center_y();
+    let path = s(i, &["path"]).to_string();
+    let reveal_path = path.clone();
+    let mut trailing = row().gap(10.0).center_y().child(
+        glyph_button(p, format!("reveal-{name}"), &glyphs::FINDER, format!("Show {name} in Finder")).on_press_tx(move |st: &mut State, tx| {
+            if let Err(e) = cli::reveal(&reveal_path) {
+                toast(st, tx, e, true);
+            }
+        }),
+    );
     let has_update = st.checks.as_ref().is_some_and(|c| c.get(&name).is_some_and(|v| v == "available"));
     if kind == "source" {
         let (up, rm) = (name.clone(), name.clone());
@@ -1391,7 +1399,7 @@ fn installed_row(p: Palette, st: &State, i: &Value) -> El {
                 .gap(2.0)
                 .child(text(name.clone()).font(font(13.0, 600.0)).color(p.text))
                 .child(text(s(i, &["description"]).to_string()).w_full().wrap().max_lines(2).font(font(11.5, 450.0).lh(15.0)).color(p.secondary))
-                .child(text(from).font(font(11.0, 450.0)).color(p.tertiary).truncate()),
+                .child(text(format!("{from} · {}", tilde(&path))).font(font(11.0, 450.0)).color(p.tertiary).truncate().help(path.clone())),
         )
         .child(trailing)
 }

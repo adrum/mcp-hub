@@ -127,6 +127,12 @@ pub fn open(path: &str, console: bool) -> Result<(), String> {
     if status.success() { Ok(()) } else { Err(format!("can't open {path}")) }
 }
 
+/// Show a file or folder in Finder.
+pub fn reveal(path: &str) -> Result<(), String> {
+    let status = Command::new("/usr/bin/open").arg("-R").arg(path).status().map_err(|e| e.to_string())?;
+    if status.success() { Ok(()) } else { Err(format!("can't show {path} in Finder")) }
+}
+
 /// Quote a word for a shell, only when it needs it.
 pub fn quote(word: &str) -> String {
     if !word.is_empty()

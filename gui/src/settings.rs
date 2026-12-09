@@ -199,6 +199,20 @@ fn general(l: Look, st: &State) -> El {
         })
     };
     let (config, log) = (s(status, &["config"]).to_string(), s(status, &["log"]).to_string());
+    let store = s(&st.snap, &["skills", "store"]).to_string();
+    let reveal = |p: Palette, key: &str, path: String| {
+        super::glyph_button(p, format!("reveal-{key}"), &glyphs::FINDER, "Show in Finder".to_string()).on_press_tx(move |st: &mut State, tx| {
+            let full = if let Some(rest) = path.strip_prefix("~/") {
+                format!("{}/{rest}", std::env::var("HOME").unwrap_or_default())
+            } else {
+                path.clone()
+            };
+            if let Err(e) = cli::reveal(&full) {
+                toast(st, tx, e, true);
+            }
+        })
+    };
+    let (config2, log2) = (config.clone(), log.clone());
     let hub = vec![
         form_row(l, "Status", None, row().gap(10.0).center_y().child(state).child(start_stop)),
         form_row(
@@ -216,22 +230,23 @@ fn general(l: Look, st: &State) -> El {
             l,
             "Config",
             Some(&tilde(&config)),
-            button(p, "Open", false).on_press_tx(move |st: &mut State, tx| {
+            row().gap(6.0).center_y().child(reveal(p, "config", config2)).child(button(p, "Open", false).on_press_tx(move |st: &mut State, tx| {
                 if let Err(e) = cli::open(&config, false) {
                     toast(st, tx, e, true);
                 }
-            }),
+            })),
         ),
         form_row(
             l,
             "Log",
             Some(&tilde(&log)),
-            button(p, "Open in Console", false).on_press_tx(move |st: &mut State, tx| {
+            row().gap(6.0).center_y().child(reveal(p, "log", log2)).child(button(p, "Open in Console", false).on_press_tx(move |st: &mut State, tx| {
                 if let Err(e) = cli::open(&log, true) {
                     toast(st, tx, e, true);
                 }
-            }),
+            })),
         ),
+        form_row(l, "Skills", Some(&format!("{store} — the skills MCP Hub manages")), reveal(p, "store", store.clone())),
     ];
 
     // Uninstall

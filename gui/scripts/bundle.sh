@@ -3,6 +3,9 @@
 # bundle and the Icon Composer icon (light, dark, tinted and clear) compiled in.
 #   gui/scripts/bundle.sh            release build, into "target/MCP Hub.app"
 #   gui/scripts/bundle.sh --debug    debug build (faster, larger)
+#   gui/scripts/bundle.sh --install  release build, then install it to
+#                                    /Applications and point the LaunchAgent
+#                                    there (when it's on)
 #
 # Environment:
 #   SIGN_IDENTITY   signing identity (default "-", ad hoc). A real identity also
@@ -16,7 +19,11 @@ cd "$(dirname "$0")/../.."
 root=$(pwd)
 profile=release
 flag=--release
-if [ "${1:-}" = "--debug" ]; then profile=debug; flag=; fi
+install=
+case "${1:-}" in
+  --debug) profile=debug; flag= ;;
+  --install) install=1 ;;
+esac
 
 version=${VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}
 build=${BUILD_NUMBER:-0}
@@ -28,7 +35,10 @@ cargo build $flag -p mcp-hub-gui
 app="target/MCP Hub.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "target/$profile/mcp-hub-gui" "target/$profile/mcp-hub" "$app/Contents/MacOS/"
+# The executable carries the app's name: macOS titles the app menu's About
+# item and Activity Monitor with it.
+cp "target/$profile/mcp-hub-gui" "$app/Contents/MacOS/MCP Hub"
+cp "target/$profile/mcp-hub" "$app/Contents/MacOS/"
 
 # The app icon: compile the Icon Composer file the way Xcode does, into an
 # asset catalog (Liquid Glass on macOS 26) and an .icns for earlier macOS.
@@ -46,7 +56,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleIdentifier</key><string>com.austindrummond.mcp-hub</string>
   <key>CFBundleName</key><string>MCP Hub</string>
   <key>CFBundleDisplayName</key><string>MCP Hub</string>
-  <key>CFBundleExecutable</key><string>mcp-hub-gui</string>
+  <key>CFBundleExecutable</key><string>MCP Hub</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleIconFile</key><string>McpHub</string>
   <key>CFBundleIconName</key><string>McpHub</string>
@@ -69,3 +79,20 @@ sign "$app/Contents/MacOS/mcp-hub"
 sign "$app"
 codesign --verify --deep --strict "$app"
 echo "built $root/$app ($version, build $build)"
+
+if [ -n "$install" ]; then
+  dest="/Applications/MCP Hub.app"
+  osascript -e 'quit app "MCP Hub"' >/dev/null 2>&1 || true
+  pkill -f "MCP Hub.app/Contents/MacOS/MCP Hub" 2>/dev/null || true
+  pkill -f "MCP Hub.app/Contents/MacOS/mcp-hub-gui" 2>/dev/null || true
+  rm -rf "$dest"
+  ditto "$app" "$dest"
+  # Keep the hub running from the installed copy, if it was kept running.
+  if [ -f "$HOME/Library/LaunchAgents/com.austindrummond.mcp-hub.daemon.plist" ]; then
+    # launchd can still be tearing the old job down; try once more.
+    "$dest/Contents/MacOS/mcp-hub" install >/dev/null 2>&1 ||
+      { sleep 2; "$dest/Contents/MacOS/mcp-hub" install >/dev/null; }
+  fi
+  open "$dest"
+  echo "installed $dest"
+fi
