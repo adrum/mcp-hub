@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -670,7 +671,8 @@ func (h *Hub) sessionsReport() protocol.SessionsReport {
 func (h *Hub) skillsReport() protocol.SkillsReport {
 	cfg := h.config()
 	rep := SkillsFromConfig(cfg, h.opts.Layout)
-	rep.Installed = installedSkills(cfg, h.opts.Layout, h.opts.skillsHome())
+	rep.Installed, rep.Shared = installedSkills(cfg, h.opts.Layout, h.opts.skillsHome())
+	rep.Home = config.Tilde(h.opts.skillsHome().Canonical)
 	ls := h.localSkills()
 	for _, n := range ls.Order {
 		rep.Skills = append(rep.Skills, localSkillInfo(ls.Skills[n], !cfg.SkillDisabled(n)))
@@ -734,7 +736,7 @@ func SkillsFromConfig(cfg *config.Config, l config.Layout) protocol.SkillsReport
 
 // installedSkills lists the agents' installed skills, marking those the
 // hub serves (its config lists their folder and they aren't turned off).
-func installedSkills(cfg *config.Config, l config.Layout, home skills.Home) []protocol.InstalledSkill {
+func installedSkills(cfg *config.Config, l config.Layout, home skills.Home) ([]protocol.InstalledSkill, bool) {
 	served := false
 	for _, f := range cfg.SkillFolders {
 		if config.Expand(f, l.BaseDir()) == home.Canonical {
@@ -748,16 +750,22 @@ func installedSkills(cfg *config.Config, l config.Layout, home skills.Home) []pr
 	list, err := skills.List(home, hubServes)
 	if err != nil {
 		logf("mcp-hub: %v", err)
-		return []protocol.InstalledSkill{}
+		return []protocol.InstalledSkill{}, served
 	}
-	return list
+	for i := range list {
+		s := &list[i]
+		s.Toggleable = s.Path == filepath.Join(home.Canonical, s.Name)
+		s.Enabled = !cfg.SkillDisabled(s.Name) && (!s.Toggleable || slices.Contains(s.Agents, skills.AgentClaude) || !skills.ClaudeInstalled(home))
+	}
+	return list, served
 }
 
 // LocalSkillsReport reads the configured folders directly, for when no hub
 // runs.
 func LocalSkillsReport(cfg *config.Config, l config.Layout, home skills.Home) protocol.SkillsReport {
 	rep := SkillsFromConfig(cfg, l)
-	rep.Installed = installedSkills(cfg, l, home)
+	rep.Installed, rep.Shared = installedSkills(cfg, l, home)
+	rep.Home = config.Tilde(home.Canonical)
 	dirs := make([]string, len(cfg.SkillFolders))
 	for i, d := range cfg.SkillFolders {
 		dirs[i] = config.Expand(d, l.BaseDir())

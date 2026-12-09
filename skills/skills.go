@@ -549,6 +549,16 @@ func List(h Home, hubServes func(name string) bool) ([]protocol.InstalledSkill, 
 // Update fetches each skill's source again and replaces the skill when its
 // files changed. With no names, every skill installed from a source.
 func Update(h Home, names []string) ([]protocol.SkillResult, error) {
+	return refresh(h, names, true)
+}
+
+// Check fetches each skill's source and says which have updates (status
+// "available") without changing anything, as npx skills check does.
+func Check(h Home, names []string) ([]protocol.SkillResult, error) {
+	return refresh(h, names, false)
+}
+
+func refresh(h Home, names []string, apply bool) ([]protocol.SkillResult, error) {
 	l, err := readLock(h.Lock)
 	if err != nil {
 		return nil, err
@@ -618,6 +628,10 @@ func Update(h Home, names []string) ([]protocol.SkillResult, error) {
 			results = append(results, protocol.SkillResult{Name: n, Status: "unchanged"})
 			continue
 		}
+		if !apply {
+			results = append(results, protocol.SkillResult{Name: n, Status: "available"})
+			continue
+		}
 		agents := []string{AgentCodex}
 		if _, err := os.Lstat(filepath.Join(h.Claude, n)); err == nil {
 			agents = append(agents, AgentClaude)
@@ -627,6 +641,9 @@ func Update(h Home, names []string) ([]protocol.SkillResult, error) {
 			continue
 		}
 		results = append(results, protocol.SkillResult{Name: n, Status: "updated"})
+	}
+	if !apply {
+		return results, nil
 	}
 	return results, l.save()
 }
@@ -650,6 +667,13 @@ func Remove(h Home, name string) error {
 	}
 	delete(l.skills(), name)
 	return l.save()
+}
+
+// ClaudeInstalled says whether Claude Code's skills folder exists (whether
+// linking for it means anything).
+func ClaudeInstalled(h Home) bool {
+	_, err := os.Stat(filepath.Dir(h.Claude))
+	return err == nil
 }
 
 // SetClaude links or unlinks an installed skill for Claude Code. (Codex

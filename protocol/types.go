@@ -158,6 +158,10 @@ type SkillsReport struct {
 	Skills  []SkillInfo   `json:"skills"`
 	// Installed are the skills in the agents' skill folders.
 	Installed []InstalledSkill `json:"installed"`
+	// Shared: the hub serves installed skills to every agent over MCP.
+	Shared bool `json:"shared"`
+	// Home is where installed skills live (~/.agents/skills).
+	Home string `json:"home,omitempty"`
 }
 
 // Edited is a config edit's result.
@@ -236,6 +240,12 @@ type InstalledSkill struct {
 	Commit     string `json:"commit,omitempty"`
 	Path       string `json:"path"`
 	UpdatedAt  string `json:"updatedAt,omitempty"`
+	// Enabled: agents get it (linked for Claude Code, and not turned off in
+	// the hub). Only skills in ~/.agents/skills can be turned off.
+	Enabled bool `json:"enabled"`
+	// Toggleable: it lives in ~/.agents/skills, so it can be turned off and
+	// on (a folder put straight into ~/.claude/skills can't).
+	Toggleable bool `json:"toggleable"`
 }
 
 // FoundSkill is a skill in a source, before it's installed.
@@ -247,10 +257,12 @@ type FoundSkill struct {
 	Installed   bool     `json:"installed"`
 }
 
-// SkillResult is what happened to one skill in an add, update or remove.
+// SkillResult is what happened to one skill in an add, update, check or
+// remove.
 type SkillResult struct {
 	Name string `json:"name"`
-	// Status: installed, updated, unchanged, removed or failed.
+	// Status: installed, updated, unchanged, available (check found an
+	// update), removed or failed.
 	Status string `json:"status"`
 	Error  string `json:"error,omitempty"`
 }

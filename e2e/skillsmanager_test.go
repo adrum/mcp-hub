@@ -176,3 +176,54 @@ func TestSkillsManagerFolderSourceWithoutAHub(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+// check finds updates without applying them; --enabled turns a skill off
+// everywhere; share stops and starts the hub serving installed skills.
+func TestSkillsCheckEnableAndShare(t *testing.T) {
+	e := newEnv(t)
+	os.MkdirAll(filepath.Join(e.userHome(), ".claude"), 0o755)
+	repo := filepath.Join(e.root, "repo")
+	gitRepo(t, repo, "alpha")
+	url := "file://" + repo
+	e.writeConfig(e.fake("echo", []string{"echo"}))
+	e.startDaemon()
+	s := e.shim()
+	s.initialize()
+	e.cli("skills", "add", url)
+	waitFor(t, "alpha served", func() bool { return slices.Contains(uris(allSkills(t, s)), "skill://alpha/SKILL.md") })
+	rep := e.cli("skills")
+	if rep["shared"] != true || installed(e)["alpha"]["enabled"] != true || installed(e)["alpha"]["toggleable"] != true {
+		t.Fatal(rep)
+	}
+
+	if r := e.cli("skills", "check"); dig(r, "results", 0, "status") != "unchanged" {
+		t.Fatal(r)
+	}
+	os.WriteFile(filepath.Join(repo, "skills/alpha/more.md"), []byte("more\n"), 0o644)
+	git(t, repo, "add", ".")
+	git(t, repo, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "more")
+	if r := e.cli("skills", "check"); dig(r, "results", 0, "status") != "available" {
+		t.Fatal(r)
+	}
+	if _, err := os.Stat(filepath.Join(e.userHome(), ".agents/skills/alpha/more.md")); err == nil {
+		t.Fatal("check installed the update")
+	}
+
+	e.cli("skills", "set", "alpha", "--enabled", "off")
+	if got := installed(e)["alpha"]; got["enabled"] != false || slices.Contains(agentsOf(got), "claude-code") {
+		t.Fatal(got)
+	}
+	waitFor(t, "alpha off", func() bool { return !slices.Contains(uris(allSkills(t, s)), "skill://alpha/SKILL.md") })
+	e.cli("skills", "set", "alpha", "--enabled", "on")
+	if got := installed(e)["alpha"]; got["enabled"] != true || !slices.Contains(agentsOf(got), "claude-code") {
+		t.Fatal(got)
+	}
+
+	e.cli("skills", "share", "off")
+	waitFor(t, "sharing off", func() bool { return len(allSkills(t, s)) == 0 })
+	if e.cli("skills")["shared"] != false {
+		t.Fatal("still shared")
+	}
+	e.cli("skills", "share", "on")
+	waitFor(t, "sharing on", func() bool { return slices.Contains(uris(allSkills(t, s)), "skill://alpha/SKILL.md") })
+}

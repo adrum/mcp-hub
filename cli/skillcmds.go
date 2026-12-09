@@ -227,17 +227,37 @@ func onOff(v string) (bool, error) {
 }
 
 func (a *app) skillSetCmd() *cobra.Command {
-	var claude, hub string
+	var claude, hub, enabled string
 	cmd := &cobra.Command{
-		Use:   "set NAME [--claude-code on|off] [--hub on|off]",
-		Short: "Choose which agents get an installed skill",
-		Long: "Link or unlink an installed skill for Claude Code, and have the hub serve it over\n" +
-			"MCP or not. (Codex reads ~/.agents/skills directly.)",
+		Use:   "set NAME [--enabled on|off] [--claude-code on|off] [--hub on|off]",
+		Short: "Turn an installed skill on or off, everywhere or per agent",
+		Long: "--enabled turns a skill on or off for every agent: linked for Claude Code or not, and\n" +
+			"served by the hub or not. --claude-code and --hub set one at a time. (Codex reads\n" +
+			"~/.agents/skills directly.)",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
+			if enabled != "" {
+				on, err := onOff(enabled)
+				if err != nil {
+					return err
+				}
+				if skills.ClaudeInstalled(a.skillsHome()) {
+					if err := skills.SetClaude(a.skillsHome(), name, on); err != nil {
+						return err
+					}
+				}
+				if err := a.setHubSkill(name, on); err != nil {
+					return err
+				}
+				msg := "Turned on " + name
+				if !on {
+					msg = fmt.Sprintf("Turned off %s. Agents no longer see it.", name)
+				}
+				return a.print(protocol.Edited{Message: msg}, func(w io.Writer) { fmt.Fprintln(w, msg) })
+			}
 			if claude == "" && hub == "" {
-				return errors.New("say --claude-code on|off and/or --hub on|off")
+				return errors.New("say --enabled on|off, or --claude-code on|off and/or --hub on|off")
 			}
 			var done []string
 			if claude != "" {
@@ -269,6 +289,7 @@ func (a *app) skillSetCmd() *cobra.Command {
 			return a.print(protocol.Edited{Message: msg}, func(w io.Writer) { fmt.Fprintln(w, msg) })
 		},
 	}
+	cmd.Flags().StringVar(&enabled, "enabled", "", "turn it on or off for every agent (on|off)")
 	cmd.Flags().StringVar(&claude, "claude-code", "", "link it for Claude Code (on|off)")
 	cmd.Flags().StringVar(&hub, "hub", "", "serve it over MCP from the hub (on|off)")
 	return cmd
@@ -378,4 +399,85 @@ func (a *app) skillAuditCmd() *cobra.Command {
 			})
 		},
 	}
+}
+
+func (a *app) skillCheckCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "check [name...]",
+		Short: "See which skills installed from a source have updates",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			results, err := skills.Check(a.skillsHome(), args)
+			if err != nil {
+				return err
+			}
+			return a.print(map[string]any{"results": results}, func(w io.Writer) {
+				n := 0
+				for _, r := range results {
+					switch r.Status {
+					case "available":
+						n++
+						fmt.Fprintf(w, "↑ %s has an update\n", r.Name)
+					case "failed":
+						fmt.Fprintf(w, "✗ %s: %s\n", r.Name, r.Error)
+					}
+				}
+				if n == 0 {
+					fmt.Fprintln(w, "Everything is up to date")
+				} else {
+					fmt.Fprintf(w, "\nUpdate with: %s skills update\n", a.Use)
+				}
+			})
+		},
+	}
+}
+
+func (a *app) skillShareCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "share on|off",
+		Short: "Serve installed skills to every agent through the hub, or stop",
+		Long: "With sharing on, the hub serves the skills in ~/.agents/skills over MCP to every agent\n" +
+			"it's connected to (Cursor, Codex, any MCP client). Claude Code reads its own skills\n" +
+			"folder either way.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			on, err := onOff(args[0])
+			if err != nil {
+				return err
+			}
+			msg := "The hub shares installed skills with every agent"
+			if on {
+				err = a.ensureHubServes()
+			} else {
+				msg = "The hub no longer shares installed skills"
+				err = a.stopHubServing()
+			}
+			if err != nil {
+				return err
+			}
+			return a.print(protocol.Edited{Message: msg}, func(w io.Writer) { fmt.Fprintln(w, msg) })
+		},
+	}
+}
+
+// stopHubServing takes the installed-skills folder out of the hub's config.
+func (a *app) stopHubServing() error {
+	h := a.skillsHome()
+	l := a.layout()
+	cfg, err := config.Load(l.ConfigFile)
+	if err != nil {
+		return err
+	}
+	for _, f := range cfg.SkillFolders {
+		if config.Expand(f, l.BaseDir()) != h.Canonical {
+			continue
+		}
+		if c, err := a.dial(); err == nil {
+			defer c.Close()
+			_, err = c.Edit(protocol.MethodSkillFolderDel, map[string]any{"path": f})
+			return err
+		}
+		_, err := config.RemoveSkillFolder(l.ConfigFile, f)
+		return err
+	}
+	return nil
 }
