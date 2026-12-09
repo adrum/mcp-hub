@@ -40,6 +40,7 @@ enum SkillView {
     Claude,
     Agents,
     Hub,
+    Apps,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1119,6 +1120,7 @@ fn skills_page(p: Palette, st: &State) -> El {
         SkillView::Claude => !s(i, &["claude"]).is_empty(),
         SkillView::Agents => !s(i, &["agentsFolder"]).is_empty(),
         SkillView::Hub => b(i, &["hub"]),
+        SkillView::Apps => s(i, &["kind"]) == "app",
     };
     let installed: Vec<&Value> = all_installed.iter().filter(|i| matches(i) && in_view(st.skill_view, i)).collect();
     let unmanaged = all_installed.iter().filter(|i| !b(i, &["managed"]) && (s(i, &["claude"]) == "folder" || s(i, &["agentsFolder"]) == "folder")).count();
@@ -1138,7 +1140,7 @@ fn skills_page(p: Palette, st: &State) -> El {
     if all_installed.is_empty() {
         inst = inst.child(note(p, "No skills installed yet."));
     } else {
-        let views = [(SkillView::All, "All"), (SkillView::Claude, "Claude Code"), (SkillView::Agents, "Agents"), (SkillView::Hub, "Hub")];
+        let views = [(SkillView::All, "All"), (SkillView::Claude, "Claude Code"), (SkillView::Agents, "Agents"), (SkillView::Hub, "Hub"), (SkillView::Apps, "Apps")];
         let mut seg = row().padding(2.0).gap(2.0).radius(8.0).fill(p.ink.alpha(if p.dark { 0.08 } else { 0.05 })).role("tablist");
         for (v, label) in views {
             let on = st.skill_view == v;
@@ -1336,6 +1338,12 @@ fn how(p: Palette, view: SkillView, i: &Value) -> El {
         SkillView::Claude => (s(i, &["claude"]), s(i, &["claudeTarget"])),
         SkillView::Agents => (s(i, &["agentsFolder"]), s(i, &["agentsTarget"])),
         SkillView::Hub => return chip(p, "Served by the hub", p.green),
+        SkillView::Apps => {
+            return match app_of(i) {
+                Some(app) => chip(p, &format!("From {app}"), p.secondary),
+                None => el(),
+            };
+        }
         SkillView::All => return el(),
     };
     let tag = match state {
@@ -1362,6 +1370,20 @@ fn how(p: Palette, view: SkillView, i: &Value) -> El {
         _ => return el(),
     };
     tag.shrink()
+}
+
+/// The app whose bundle an app skill links into (Butler, say).
+fn app_of(i: &Value) -> Option<String> {
+    for key in ["agentsTarget", "claudeTarget", "path"] {
+        let t = s(i, &[key]);
+        if let Some(end) = t.find(".app/") {
+            let name = t[..end].rsplit('/').next().unwrap_or("");
+            if !name.is_empty() {
+                return Some(name.to_string());
+            }
+        }
+    }
+    None
 }
 
 fn short(commit: &str) -> &str {
@@ -1471,7 +1493,8 @@ fn installed_row(p: Palette, st: &State, i: &Value) -> El {
             },
         );
     } else {
-        trailing = trailing.child(text("Linked from an app").font(font(11.0, 500.0)).color(p.tertiary));
+        let app = app_of(i).unwrap_or_else(|| "an app".into());
+        trailing = trailing.child(text(format!("Comes with {app}")).font(font(11.0, 500.0)).color(p.tertiary).help(format!("A link into {app}'s bundle; it updates with {app}")));
     }
     row()
         .key(format!("installed-{name}"))
