@@ -14,7 +14,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -281,6 +280,19 @@ func (h *Hub) config() *config.Config {
 
 func (h *Hub) skillDisabled(id string) bool { return h.config().SkillDisabled(id) }
 
+// localServed says whether the hub serves a local skill: not turned off,
+// and (for a managed one, in the store) on the served list.
+func (h *Hub) localServed(s *LocalSkill) bool {
+	cfg := h.config()
+	if cfg.SkillDisabled(s.Name) {
+		return false
+	}
+	if store := h.opts.skillsHome().Store; store != "" && s.Root == store {
+		return cfg.SkillServed(s.Name)
+	}
+	return true
+}
+
 // MARK: config
 
 // reloadConfig re-reads the config; it applies it when the text changed.
@@ -337,9 +349,16 @@ func (h *Hub) applyConfig(cfg *config.Config) {
 		}
 	}
 	h.cfg = cfg
-	dirs := make([]string, len(cfg.SkillFolders))
-	for i, d := range cfg.SkillFolders {
-		dirs[i] = config.Expand(d, h.opts.Layout.BaseDir())
+	// The managed skills first (only the served ones are served), then the
+	// configured folders.
+	var dirs []string
+	if store := h.opts.skillsHome().Store; store != "" {
+		if fi, err := os.Stat(store); err == nil && fi.IsDir() {
+			dirs = append(dirs, store)
+		}
+	}
+	for _, d := range cfg.SkillFolders {
+		dirs = append(dirs, config.Expand(d, h.opts.Layout.BaseDir()))
 	}
 	if !equalStrings(dirs, h.skillDirs) {
 		h.skillDirs = dirs
@@ -419,7 +438,7 @@ func (h *Hub) rebuildCatalog() {
 	ls := h.localSkills()
 	var local []map[string]any
 	for _, n := range ls.Order {
-		if !h.skillDisabled(n) {
+		if h.localServed(ls.Skills[n]) {
 			local = append(local, ls.Skills[n].entry())
 		}
 	}
@@ -671,10 +690,14 @@ func (h *Hub) sessionsReport() protocol.SessionsReport {
 func (h *Hub) skillsReport() protocol.SkillsReport {
 	cfg := h.config()
 	rep := SkillsFromConfig(cfg, h.opts.Layout)
-	rep.Installed, rep.Shared = installedSkills(cfg, h.opts.Layout, h.opts.skillsHome())
-	rep.Home = config.Tilde(h.opts.skillsHome().Canonical)
+	rep.Installed = installedSkills(cfg, h.opts.Layout, h.opts.skillsHome())
+	rep.Store = config.Tilde(h.opts.skillsHome().Store)
 	ls := h.localSkills()
+	store := h.opts.skillsHome().Store
 	for _, n := range ls.Order {
+		if ls.Skills[n].Root == store {
+			continue // in Installed
+		}
 		rep.Skills = append(rep.Skills, localSkillInfo(ls.Skills[n], !cfg.SkillDisabled(n)))
 	}
 	c := h.catalog()
@@ -736,36 +759,32 @@ func SkillsFromConfig(cfg *config.Config, l config.Layout) protocol.SkillsReport
 
 // installedSkills lists the agents' installed skills, marking those the
 // hub serves (its config lists their folder and they aren't turned off).
-func installedSkills(cfg *config.Config, l config.Layout, home skills.Home) ([]protocol.InstalledSkill, bool) {
-	served := false
+func installedSkills(cfg *config.Config, l config.Layout, home skills.Home) []protocol.InstalledSkill {
+	sharedFolder := false
 	for _, f := range cfg.SkillFolders {
 		if config.Expand(f, l.BaseDir()) == home.Canonical {
-			served = true
+			sharedFolder = true
 		}
 	}
-	var hubServes func(string) bool
-	if served {
-		hubServes = func(name string) bool { return !cfg.SkillDisabled(name) }
+	served := func(name string) bool { return cfg.SkillServed(name) && !cfg.SkillDisabled(name) }
+	var folderServed func(string) bool
+	if sharedFolder {
+		folderServed = func(name string) bool { return !cfg.SkillDisabled(name) }
 	}
-	list, err := skills.List(home, hubServes)
+	list, err := skills.List(home, served, folderServed)
 	if err != nil {
 		logf("mcp-hub: %v", err)
-		return []protocol.InstalledSkill{}, served
+		return []protocol.InstalledSkill{}
 	}
-	for i := range list {
-		s := &list[i]
-		s.Toggleable = s.Path == filepath.Join(home.Canonical, s.Name)
-		s.Enabled = !cfg.SkillDisabled(s.Name) && (!s.Toggleable || slices.Contains(s.Agents, skills.AgentClaude) || !skills.ClaudeInstalled(home))
-	}
-	return list, served
+	return list
 }
 
 // LocalSkillsReport reads the configured folders directly, for when no hub
 // runs.
 func LocalSkillsReport(cfg *config.Config, l config.Layout, home skills.Home) protocol.SkillsReport {
 	rep := SkillsFromConfig(cfg, l)
-	rep.Installed, rep.Shared = installedSkills(cfg, l, home)
-	rep.Home = config.Tilde(home.Canonical)
+	rep.Installed = installedSkills(cfg, l, home)
+	rep.Store = config.Tilde(home.Store)
 	dirs := make([]string, len(cfg.SkillFolders))
 	for i, d := range cfg.SkillFolders {
 		dirs[i] = config.Expand(d, l.BaseDir())
@@ -925,6 +944,17 @@ func (h *Hub) control(c *protocol.Conn, method string, params map[string]any) (a
 		return h.edited(config.AddSkillFolder(path, p.Path))
 	case protocol.MethodSkillFolderDel:
 		return h.edited(config.RemoveSkillFolder(path, p.Path))
+	case protocol.MethodSkillServe:
+		if p.Enabled == nil {
+			return nil, &protocol.RPCError{Code: protocol.InvalidParams, Message: "say enabled: true or false"}
+		}
+		msg, err := config.SetSkillServed(path, p.Skill, *p.Enabled)
+		if err != nil {
+			return nil, err
+		}
+		h.reloadConfig()
+		h.rebuildCatalog()
+		return protocol.Edited{Message: msg}, nil
 	case protocol.MethodSkillEnable:
 		if p.Enabled == nil {
 			return nil, &protocol.RPCError{Code: protocol.InvalidParams, Message: "say enabled: true or false"}

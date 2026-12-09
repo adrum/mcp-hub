@@ -20,7 +20,11 @@ import (
 //	    "args": ["run", "--directory", "/path", "blender-mcp"],
 //	    "env": {}, "cwd": null, "enabled": true, "mode": "shared",
 //	    "idleTimeoutSecs": 600}],
-//	 "skills": {"folders": ["~/skills"], "disabled": ["old-skill", "github/review"]}}
+//	 "skills": {"folders": ["~/skills"], "served": ["review-pr"],
+//	            "disabled": ["old-skill", "github/review"]}}
+//
+// "served" names the managed skills (in Layout.SkillsDir) the hub serves
+// over MCP; the rest reach agents only through their skills folders.
 //
 // "skills" may also be a bare list of folders (the older form). Only mode
 // "shared" (one process for every session) runs in this version; entries
@@ -48,6 +52,18 @@ type Config struct {
 	// DisabledSkills are skill ids (a local skill's name, or server/name)
 	// the hub doesn't serve.
 	DisabledSkills []string
+	// ServedSkills are the managed skills the hub serves over MCP.
+	ServedSkills []string
+}
+
+// SkillServed says whether the hub serves a managed skill.
+func (c *Config) SkillServed(name string) bool {
+	for _, s := range c.ServedSkills {
+		if s == name {
+			return true
+		}
+	}
+	return false
 }
 
 // Server returns the entry named name.
@@ -315,6 +331,15 @@ func Parse(text []byte) (*Config, error) {
 	}
 	if m, ok := doc.(map[string]any); ok {
 		c.SkillFolders, c.DisabledSkills = skillsSection(m, &c.Skipped)
+		if sk, ok := m["skills"].(map[string]any); ok {
+			if list, ok := sk["served"].([]any); ok {
+				for _, x := range list {
+					if n, ok := x.(string); ok && strings.TrimSpace(n) != "" {
+						c.ServedSkills = append(c.ServedSkills, strings.TrimSpace(n))
+					}
+				}
+			}
+		}
 	}
 	entries, err := Entries(doc)
 	if err != nil {

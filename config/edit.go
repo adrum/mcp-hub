@@ -371,6 +371,39 @@ func SetSkillEnabled(path, id string, on bool) (string, error) {
 	return fmt.Sprintf("Turned off %s. Agents no longer see it.", id), nil
 }
 
+// SetSkillServed has the hub serve a managed skill over MCP, or stop.
+func SetSkillServed(path, name string, on bool) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", errors.New("name a skill")
+	}
+	err := Edit(path, func(d *Doc) error {
+		s, err := d.skills()
+		if err != nil {
+			return err
+		}
+		list, _ := s["served"].([]any)
+		kept := []any{}
+		for _, x := range list {
+			if x != name {
+				kept = append(kept, x)
+			}
+		}
+		if on {
+			kept = append(kept, name)
+		}
+		s["served"] = kept
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	if on {
+		return fmt.Sprintf("The hub serves %s to every agent", name), nil
+	}
+	return fmt.Sprintf("The hub no longer serves %s", name), nil
+}
+
 // CountSkills counts the skill folders (with a SKILL.md) in dir.
 func CountSkills(dir string) int {
 	entries, err := os.ReadDir(dir)

@@ -22,6 +22,9 @@ type Layout struct {
 	ConfigFile string `json:"configFile"`
 	// CacheDir holds each server's cached tools and skills.
 	CacheDir string `json:"cacheDir"`
+	// SkillsDir holds the skills the hub manages; agents get them through
+	// symlinks in their own skills folders.
+	SkillsDir string `json:"skillsDir"`
 	// Socket is the hub's Unix socket. Its folder must be private (0700).
 	Socket string `json:"socket"`
 	// LogFile is where a daemon started in the background writes.
@@ -65,6 +68,7 @@ func DefaultLayout() Layout {
 	l := Layout{
 		ConfigFile: filepath.Join(root, "Config", "servers.json"),
 		CacheDir:   filepath.Join(root, "Data", "cache"),
+		SkillsDir:  filepath.Join(root, "Data", "skills"),
 		Socket:     filepath.Join(root, "Run", "hub.sock"),
 		LogFile:    filepath.Join(Home(), "Library", "Logs", "mcp-hub", "hub.log"),
 		Legacy:     filepath.Join(root, "servers.json"),
@@ -94,6 +98,7 @@ func ButlerLayout(butlerRoot string) Layout {
 	return Layout{
 		ConfigFile: filepath.Join(butlerRoot, "Config", "mcp-servers.json"),
 		CacheDir:   filepath.Join(butlerRoot, "Data", "mcp-hub", "cache"),
+		SkillsDir:  filepath.Join(butlerRoot, "Data", "mcp-hub", "skills"),
 		Socket:     filepath.Join(butlerRoot, "Run", "mcp-hub.sock"),
 		LogFile:    filepath.Join(Home(), "Library", "Logs", "Butler", "mcp-hub.log"),
 	}

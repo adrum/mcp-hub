@@ -17,29 +17,14 @@ import (
 	"github.com/austindrummond/mcp-hub/skills"
 )
 
-// ensureHubServes makes the hub serve the installed-skills folder.
-func (a *app) ensureHubServes() error {
-	h := a.skillsHome()
-	l := a.layout()
-	cfg, err := config.Load(l.ConfigFile)
-	if err != nil {
-		return err
-	}
-	for _, f := range cfg.SkillFolders {
-		if config.Expand(f, l.BaseDir()) == h.Canonical {
-			return nil
-		}
-	}
-	if err := os.MkdirAll(h.Canonical, 0o755); err != nil {
-		return err
-	}
-	folder := h.HubFolder()
+// setServed has the hub serve a managed skill over MCP, or stop.
+func (a *app) setServed(name string, on bool) error {
 	if c, err := a.dial(); err == nil {
 		defer c.Close()
-		_, err = c.Edit(protocol.MethodSkillFolderAdd, map[string]any{"path": folder})
+		_, err = c.Edit(protocol.MethodSkillServe, map[string]any{"skill": name, "enabled": on})
 		return err
 	}
-	_, err = config.AddSkillFolder(l.ConfigFile, folder)
+	_, err := config.SetSkillServed(a.layout().ConfigFile, name, on)
 	return err
 }
 
@@ -71,10 +56,11 @@ func (a *app) skillAddCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "add <owner/repo | git URL | folder>",
 		Short: "Install Agent Skills from GitHub, any git repository, or a folder",
-		Long: "Install Agent Skills, as npx skills does and in the same places: each skill in\n" +
-			"~/.agents/skills/<name> (Codex reads it there), linked from ~/.claude/skills/<name>\n" +
-			"for Claude Code, its source recorded in ~/.agents/.skill-lock.json for `skills\n" +
-			"update`. The hub serves the folder over MCP to every session too.\n\n" +
+		Long: "Install Agent Skills into MCP Hub's store and link them where agents look: a\n" +
+			"symlink in ~/.claude/skills for Claude Code and one in ~/.agents/skills for Codex and\n" +
+			"npx skills (--agent claude-code and/or agents; both by default). --agent hub also has\n" +
+			"the hub serve it over MCP to every agent. The source is recorded in\n" +
+			"~/.agents/.skill-lock.json, as npx skills does, for `skills update`.\n\n" +
 			"A source with one skill installs it; with several, name them with --skill or take\n" +
 			"them all with --all. --list shows a source's skills without installing.",
 		Example: "  mcp-hub skills add expo/skills --skill expo-router\n" +
@@ -121,8 +107,12 @@ func (a *app) skillAddCmd() *cobra.Command {
 				return err
 			}
 			if !o.Preview && slices.Contains(res.Agents, skills.AgentHub) {
-				if err := a.ensureHubServes(); err != nil {
-					return fmt.Errorf("installed, but the hub can't serve them: %w", err)
+				for _, r := range res.Results {
+					if r.Status == "installed" {
+						if err := a.setServed(r.Name, true); err != nil {
+							return fmt.Errorf("installed, but the hub can't serve %s: %w", r.Name, err)
+						}
+					}
 				}
 			}
 			human := func(w io.Writer) {
@@ -155,7 +145,7 @@ func (a *app) skillAddCmd() *cobra.Command {
 	}
 	cmd.Flags().StringArrayVar(&o.Skills, "skill", nil, "a skill to install from the source (repeatable)")
 	cmd.Flags().BoolVar(&o.All, "all", false, "install every skill in the source")
-	cmd.Flags().StringArrayVar(&o.Agents, "agent", nil, "claude-code, codex and/or hub (default: all three)")
+	cmd.Flags().StringArrayVar(&o.Agents, "agent", nil, "claude-code, agents and/or hub (default: claude-code and agents)")
 	cmd.Flags().BoolVar(&o.Preview, "list", false, "list the source's skills without installing")
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "don't ask first")
 	return cmd
@@ -227,60 +217,52 @@ func onOff(v string) (bool, error) {
 }
 
 func (a *app) skillSetCmd() *cobra.Command {
-	var claude, hub, enabled string
+	var claude, agents, hub, enabled string
 	cmd := &cobra.Command{
-		Use:   "set NAME [--enabled on|off] [--claude-code on|off] [--hub on|off]",
-		Short: "Turn an installed skill on or off, everywhere or per agent",
-		Long: "--enabled turns a skill on or off for every agent: linked for Claude Code or not, and\n" +
-			"served by the hub or not. --claude-code and --hub set one at a time. (Codex reads\n" +
-			"~/.agents/skills directly.)",
+		Use:   "set NAME [--claude-code on|off] [--agents on|off] [--hub on|off] [--enabled on|off]",
+		Short: "Choose where a managed skill reaches agents",
+		Long: "For a skill MCP Hub manages: --claude-code links it into ~/.claude/skills,\n" +
+			"--agents into ~/.agents/skills (Codex, npx skills), and --hub has the hub serve it over\n" +
+			"MCP. --enabled on turns on Claude Code and agents; off turns all three off.\n" +
+			"(For a skill in an agent's folder, `skills manage` it first; --hub still works for\n" +
+			"skills the hub serves from a folder.)",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
+			h := a.skillsHome()
 			if enabled != "" {
 				on, err := onOff(enabled)
 				if err != nil {
 					return err
 				}
-				if skills.ClaudeInstalled(a.skillsHome()) {
-					if err := skills.SetClaude(a.skillsHome(), name, on); err != nil {
-						return err
-					}
-				}
-				if err := a.setHubSkill(name, on); err != nil {
-					return err
-				}
-				msg := "Turned on " + name
+				claude, agents = enabled, enabled
 				if !on {
-					msg = fmt.Sprintf("Turned off %s. Agents no longer see it.", name)
+					hub = "off"
 				}
-				return a.print(protocol.Edited{Message: msg}, func(w io.Writer) { fmt.Fprintln(w, msg) })
 			}
-			if claude == "" && hub == "" {
-				return errors.New("say --enabled on|off, or --claude-code on|off and/or --hub on|off")
+			if claude == "" && agents == "" && hub == "" {
+				return errors.New("say --claude-code, --agents, --hub or --enabled, each on or off")
 			}
 			var done []string
-			if claude != "" {
-				on, err := onOff(claude)
+			for _, f := range []struct{ value, agent, label string }{{claude, skills.AgentClaude, "Claude Code"}, {agents, skills.AgentAgents, "agents"}} {
+				if f.value == "" {
+					continue
+				}
+				on, err := onOff(f.value)
 				if err != nil {
 					return err
 				}
-				if err := skills.SetClaude(a.skillsHome(), name, on); err != nil {
+				if err := skills.SetLink(h, name, f.agent, on); err != nil {
 					return err
 				}
-				done = append(done, "Claude Code "+map[bool]string{true: "on", false: "off"}[on])
+				done = append(done, f.label+" "+map[bool]string{true: "on", false: "off"}[on])
 			}
 			if hub != "" {
 				on, err := onOff(hub)
 				if err != nil {
 					return err
 				}
-				if on {
-					if err := a.ensureHubServes(); err != nil {
-						return err
-					}
-				}
-				if err := a.setHubSkill(name, on); err != nil {
+				if err := a.setServed(name, on); err != nil {
 					return err
 				}
 				done = append(done, "hub "+map[bool]string{true: "on", false: "off"}[on])
@@ -289,9 +271,70 @@ func (a *app) skillSetCmd() *cobra.Command {
 			return a.print(protocol.Edited{Message: msg}, func(w io.Writer) { fmt.Fprintln(w, msg) })
 		},
 	}
-	cmd.Flags().StringVar(&enabled, "enabled", "", "turn it on or off for every agent (on|off)")
-	cmd.Flags().StringVar(&claude, "claude-code", "", "link it for Claude Code (on|off)")
+	cmd.Flags().StringVar(&claude, "claude-code", "", "link it into ~/.claude/skills (on|off)")
+	cmd.Flags().StringVar(&agents, "agents", "", "link it into ~/.agents/skills (on|off)")
 	cmd.Flags().StringVar(&hub, "hub", "", "serve it over MCP from the hub (on|off)")
+	cmd.Flags().StringVar(&enabled, "enabled", "", "on: Claude Code and agents; off: everywhere")
+	return cmd
+}
+
+func (a *app) skillManageCmd() *cobra.Command {
+	all := false
+	yes := false
+	cmd := &cobra.Command{
+		Use:   "manage NAME... | --all",
+		Short: "Move skills from an agent's folder into MCP Hub, leaving symlinks",
+		Long: "Move a skill's folder from ~/.claude/skills or ~/.agents/skills into MCP Hub's store\n" +
+			"and leave a symlink where it was, so nothing changes for the agent and MCP Hub can link\n" +
+			"it for other agents (and serve it through the hub) too.",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			h := a.skillsHome()
+			names := args
+			if all {
+				list, err := skills.List(h, nil, nil)
+				if err != nil {
+					return err
+				}
+				names = nil
+				for _, s := range list {
+					if !s.Managed && (s.Claude == "folder" || s.AgentsLink == "folder") {
+						names = append(names, s.Name)
+					}
+				}
+			}
+			if len(names) == 0 {
+				return errors.New("name skills to manage, or say --all")
+			}
+			if !yes && !a.json && interactive() && !confirm(fmt.Sprintf("Move %d skill(s) into MCP Hub and link them back?", len(names))) {
+				return errors.New("nothing moved")
+			}
+			results := []protocol.SkillResult{}
+			failed := false
+			for _, n := range names {
+				r := protocol.SkillResult{Name: n, Status: "managed"}
+				if err := skills.Manage(h, n); err != nil {
+					r.Status, r.Error, failed = "failed", err.Error(), true
+				}
+				results = append(results, r)
+			}
+			out := map[string]any{"results": results}
+			human := func(w io.Writer) {
+				for _, r := range results {
+					if r.Status == "failed" {
+						fmt.Fprintf(w, "✗ %s: %s\n", r.Name, r.Error)
+					} else {
+						fmt.Fprintf(w, "✓ %s\n", r.Name)
+					}
+				}
+			}
+			if failed {
+				return a.failWith("some skills weren't moved", out, human)
+			}
+			return a.print(out, human)
+		},
+	}
+	cmd.Flags().BoolVar(&all, "all", false, "every skill that lives in an agent's folder")
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "don't ask first")
 	return cmd
 }
 
@@ -326,7 +369,7 @@ func (a *app) skillFindCmd() *cobra.Command {
 		Args:    cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			have := map[string]bool{}
-			if list, err := skills.List(a.skillsHome(), nil); err == nil {
+			if list, err := skills.List(a.skillsHome(), nil, nil); err == nil {
 				for _, s := range list {
 					have[s.Name] = true
 				}
@@ -429,55 +472,4 @@ func (a *app) skillCheckCmd() *cobra.Command {
 			})
 		},
 	}
-}
-
-func (a *app) skillShareCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "share on|off",
-		Short: "Serve installed skills to every agent through the hub, or stop",
-		Long: "With sharing on, the hub serves the skills in ~/.agents/skills over MCP to every agent\n" +
-			"it's connected to (Cursor, Codex, any MCP client). Claude Code reads its own skills\n" +
-			"folder either way.",
-		Args: cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			on, err := onOff(args[0])
-			if err != nil {
-				return err
-			}
-			msg := "The hub shares installed skills with every agent"
-			if on {
-				err = a.ensureHubServes()
-			} else {
-				msg = "The hub no longer shares installed skills"
-				err = a.stopHubServing()
-			}
-			if err != nil {
-				return err
-			}
-			return a.print(protocol.Edited{Message: msg}, func(w io.Writer) { fmt.Fprintln(w, msg) })
-		},
-	}
-}
-
-// stopHubServing takes the installed-skills folder out of the hub's config.
-func (a *app) stopHubServing() error {
-	h := a.skillsHome()
-	l := a.layout()
-	cfg, err := config.Load(l.ConfigFile)
-	if err != nil {
-		return err
-	}
-	for _, f := range cfg.SkillFolders {
-		if config.Expand(f, l.BaseDir()) != h.Canonical {
-			continue
-		}
-		if c, err := a.dial(); err == nil {
-			defer c.Close()
-			_, err = c.Edit(protocol.MethodSkillFolderDel, map[string]any{"path": f})
-			return err
-		}
-		_, err := config.RemoveSkillFolder(l.ConfigFile, f)
-		return err
-	}
-	return nil
 }

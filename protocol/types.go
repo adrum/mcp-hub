@@ -22,6 +22,7 @@ const (
 	MethodSkillFolderAdd = "skills/folders/add"    // {path}
 	MethodSkillFolderDel = "skills/folders/remove" // {path}
 	MethodSkillEnable    = "skills/enable"         // {skill, enabled}
+	MethodSkillServe     = "skills/serve"          // {skill, enabled}: serve a managed skill
 	MethodImport         = "import"                // ImportRequest -> ImportPlan
 
 	NotifyChanged = "notifications/hub/changed"
@@ -158,10 +159,8 @@ type SkillsReport struct {
 	Skills  []SkillInfo   `json:"skills"`
 	// Installed are the skills in the agents' skill folders.
 	Installed []InstalledSkill `json:"installed"`
-	// Shared: the hub serves installed skills to every agent over MCP.
-	Shared bool `json:"shared"`
-	// Home is where installed skills live (~/.agents/skills).
-	Home string `json:"home,omitempty"`
+	// Store is where MCP Hub keeps the skills it manages.
+	Store string `json:"store,omitempty"`
 }
 
 // Edited is a config edit's result.
@@ -229,9 +228,18 @@ type AgentsReport struct {
 type InstalledSkill struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
-	// Agents that get it: claude-code (linked from ~/.claude/skills), codex
-	// (~/.agents/skills) and hub (served over MCP to every session).
+	// Agents that get it: claude-code (in ~/.claude/skills), agents (in
+	// ~/.agents/skills, for Codex and npx skills) and hub (served over MCP).
 	Agents []string `json:"agents"`
+	// Managed: its files live in MCP Hub's store and agents get symlinks,
+	// which MCP Hub can turn on and off per agent.
+	Managed bool `json:"managed"`
+	// Claude and AgentsLink say what's in ~/.claude/skills and
+	// ~/.agents/skills for it: "link", "folder" or "".
+	Claude     string `json:"claude"`
+	AgentsLink string `json:"agentsFolder"`
+	// Hub: the hub serves it over MCP.
+	Hub bool `json:"hub"`
 	// Kind: "source" (installed from a source, updatable), "app" (a link to
 	// an app's bundled skill) or "local" (put there by hand).
 	Kind       string `json:"kind"`
@@ -240,12 +248,6 @@ type InstalledSkill struct {
 	Commit     string `json:"commit,omitempty"`
 	Path       string `json:"path"`
 	UpdatedAt  string `json:"updatedAt,omitempty"`
-	// Enabled: agents get it (linked for Claude Code, and not turned off in
-	// the hub). Only skills in ~/.agents/skills can be turned off.
-	Enabled bool `json:"enabled"`
-	// Toggleable: it lives in ~/.agents/skills, so it can be turned off and
-	// on (a folder put straight into ~/.claude/skills can't).
-	Toggleable bool `json:"toggleable"`
 }
 
 // FoundSkill is a skill in a source, before it's installed.

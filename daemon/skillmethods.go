@@ -69,10 +69,11 @@ func (h *Hub) locate(uri string, match func(map[string]any, string) bool) *locat
 
 // localSkill is a served (not turned off) local skill.
 func (h *Hub) localSkill(name string) *LocalSkill {
-	if h.skillDisabled(name) {
+	s := h.localSkills().Skills[name]
+	if s == nil || !h.localServed(s) {
 		return nil
 	}
-	return h.localSkills().Skills[name]
+	return s
 }
 
 func complete(v map[string]any) map[string]any {

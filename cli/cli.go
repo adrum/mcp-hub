@@ -75,13 +75,16 @@ func (o *Options) defaults() {
 	if o.ServerName == "" {
 		o.ServerName = "mcp-hub"
 	}
-	if o.SkillsHome == nil {
-		o.SkillsHome = skills.DefaultHome
-	}
+
 	skills.UserAgent = "mcp-hub/" + o.Version
 }
 
-func (a *app) skillsHome() skills.Home { return a.SkillsHome() }
+func (a *app) skillsHome() skills.Home {
+	if a.SkillsHome != nil {
+		return a.SkillsHome()
+	}
+	return skills.HomeFor(a.layout())
+}
 
 func executable() string {
 	exe, err := os.Executable()

@@ -48,8 +48,20 @@ func agentsOf(m map[string]any) []string {
 	return out
 }
 
-// skills add/update/remove install into the npx skills layout, record the
-// source, link Claude Code, and the hub serves what's installed.
+func (e *env) store(name string) string { return filepath.Join(e.home(), "Data", "skills", name) }
+
+func linkTarget(t *testing.T, p string) string {
+	t.Helper()
+	dest, err := os.Readlink(p)
+	if err != nil {
+		t.Fatalf("%s isn't a link: %v", p, err)
+	}
+	return dest
+}
+
+// skills add/update/remove: files in MCP Hub's store, symlinks where agents
+// look, the source in npx skills' lock, and the hub serving only what's
+// asked.
 func TestSkillsManagerInstallsUpdatesAndRemoves(t *testing.T) {
 	e := newEnv(t)
 	repo := filepath.Join(e.root, "repo")
@@ -65,7 +77,7 @@ func TestSkillsManagerInstallsUpdatesAndRemoves(t *testing.T) {
 	if got := names(preview["found"]); !slices.Equal(got, []string{"alpha", "beta"}) {
 		t.Fatal(preview)
 	}
-	if _, err := os.Stat(filepath.Join(e.userHome(), ".agents/skills/alpha")); err == nil {
+	if _, err := os.Stat(e.store("alpha")); err == nil {
 		t.Fatal("the preview installed something")
 	}
 	// Several skills need --skill or --all.
@@ -76,13 +88,13 @@ func TestSkillsManagerInstallsUpdatesAndRemoves(t *testing.T) {
 	if add["exitError"] != nil || dig(add, "results", 0, "status") != "installed" {
 		t.Fatal(add)
 	}
-	canonical := filepath.Join(e.userHome(), ".agents/skills/alpha")
-	if _, err := os.Stat(filepath.Join(canonical, "SKILL.md")); err != nil {
-		t.Fatal("not installed")
+	if _, err := os.Stat(filepath.Join(e.store("alpha"), "SKILL.md")); err != nil {
+		t.Fatal("not in the store")
 	}
-	link, err := os.Readlink(filepath.Join(e.userHome(), ".claude/skills/alpha"))
-	if err != nil || link != "../../.agents/skills/alpha" {
-		t.Fatalf("claude link %q %v", link, err)
+	for _, dir := range []string{".claude/skills", ".agents/skills"} {
+		if got := linkTarget(t, filepath.Join(e.userHome(), dir, "alpha")); got != e.store("alpha") {
+			t.Fatalf("%s links to %q", dir, got)
+		}
 	}
 	var lock map[string]any
 	b, _ := os.ReadFile(filepath.Join(e.userHome(), ".agents/.skill-lock.json"))
@@ -90,44 +102,61 @@ func TestSkillsManagerInstallsUpdatesAndRemoves(t *testing.T) {
 	if dig(lock, "skills", "alpha", "sourceUrl") != url || dig(lock, "skills", "alpha", "commit") == nil {
 		t.Fatal(lock)
 	}
-	got := installed(e)
-	if a := agentsOf(got["alpha"]); !slices.Equal(a, []string{"claude-code", "codex", "hub"}) || got["alpha"]["kind"] != "source" {
-		t.Fatal(got["alpha"])
+	got := installed(e)["alpha"]
+	if !slices.Equal(agentsOf(got), []string{"claude-code", "agents"}) || got["managed"] != true || got["kind"] != "source" || got["hub"] != false {
+		t.Fatal(got)
 	}
-	// The hub serves it over MCP.
+	// Not served by the hub until asked.
+	if slices.Contains(uris(allSkills(t, s)), "skill://alpha/SKILL.md") {
+		t.Fatal("served without asking")
+	}
+	e.cli("skills", "set", "alpha", "--hub", "on")
 	waitFor(t, "the hub to serve alpha", func() bool { return slices.Contains(uris(allSkills(t, s)), "skill://alpha/SKILL.md") })
+	if installed(e)["alpha"]["hub"] != true {
+		t.Fatal("hub flag")
+	}
 
-	// Per agent: off for Claude Code and the hub, on again.
-	if r := e.cli("skills", "set", "alpha", "--claude-code", "off", "--hub", "off"); r["exitError"] != nil {
+	// Per agent: links off and on.
+	if r := e.cli("skills", "set", "alpha", "--claude-code", "off", "--agents", "off"); r["exitError"] != nil {
 		t.Fatal(r)
 	}
-	if _, err := os.Lstat(filepath.Join(e.userHome(), ".claude/skills/alpha")); err == nil {
-		t.Fatal("still linked")
+	for _, dir := range []string{".claude/skills", ".agents/skills"} {
+		if _, err := os.Lstat(filepath.Join(e.userHome(), dir, "alpha")); err == nil {
+			t.Fatalf("still linked in %s", dir)
+		}
 	}
-	waitFor(t, "the hub to stop serving alpha", func() bool { return !slices.Contains(uris(allSkills(t, s)), "skill://alpha/SKILL.md") })
-	if a := agentsOf(installed(e)["alpha"]); !slices.Equal(a, []string{"codex"}) {
+	if a := agentsOf(installed(e)["alpha"]); !slices.Equal(a, []string{"hub"}) {
 		t.Fatal(a)
 	}
-	e.cli("skills", "set", "alpha", "--claude-code", "on", "--hub", "on")
-	if a := agentsOf(installed(e)["alpha"]); !slices.Equal(a, []string{"claude-code", "codex", "hub"}) {
+	e.cli("skills", "set", "alpha", "--enabled", "off")
+	waitFor(t, "alpha off everywhere", func() bool { return !slices.Contains(uris(allSkills(t, s)), "skill://alpha/SKILL.md") })
+	e.cli("skills", "set", "alpha", "--enabled", "on")
+	if a := agentsOf(installed(e)["alpha"]); !slices.Equal(a, []string{"claude-code", "agents"}) {
 		t.Fatal(a)
 	}
 
-	// Update picks up a new commit.
-	if r := e.cli("skills", "update"); dig(r, "results", 0, "status") != "unchanged" {
+	// Check, then update, a new commit.
+	if r := e.cli("skills", "check"); dig(r, "results", 0, "status") != "unchanged" {
 		t.Fatal(r)
 	}
 	os.WriteFile(filepath.Join(repo, "skills/alpha/extra.md"), []byte("more\n"), 0o644)
 	git(t, repo, "add", ".")
 	git(t, repo, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "more")
+	if r := e.cli("skills", "check"); dig(r, "results", 0, "status") != "available" {
+		t.Fatal(r)
+	}
+	if _, err := os.Stat(filepath.Join(e.store("alpha"), "extra.md")); err == nil {
+		t.Fatal("check installed the update")
+	}
 	if r := e.cli("skills", "update", "alpha"); dig(r, "results", 0, "status") != "updated" {
 		t.Fatal(r)
 	}
-	if _, err := os.Stat(filepath.Join(canonical, "extra.md")); err != nil {
-		t.Fatal("update didn't copy the new file")
+	if _, err := os.Stat(filepath.Join(e.userHome(), ".claude/skills/alpha/extra.md")); err != nil {
+		t.Fatal("the update didn't reach the linked folder")
 	}
 
-	// A skill put there by hand isn't overwritten or removed.
+	// A skill put there by hand blocks an install of the same name, and
+	// isn't removed.
 	writeSkill(t, filepath.Join(e.userHome(), ".agents/skills/beta"), "beta", "Mine.", "")
 	if r := e.cli("skills", "add", url, "--skill", "beta"); r["error"] == nil {
 		t.Fatal(r)
@@ -135,25 +164,23 @@ func TestSkillsManagerInstallsUpdatesAndRemoves(t *testing.T) {
 	if r := e.cli("skills", "remove", "beta"); r["error"] == nil {
 		t.Fatal(r)
 	}
-	if installed(e)["beta"]["kind"] != "local" {
-		t.Fatal(installed(e)["beta"])
+	if got := installed(e)["beta"]; got["kind"] != "local" || got["managed"] != false || got["agentsFolder"] != "folder" {
+		t.Fatal(got)
 	}
 
-	// Remove takes the folder, the link and the lock entry.
+	// Remove takes the store copy, the links and the lock entry.
 	if r := e.cli("skills", "remove", "alpha"); r["exitError"] != nil {
 		t.Fatal(r)
 	}
-	if _, err := os.Stat(canonical); err == nil {
-		t.Fatal("folder left")
-	}
-	if _, err := os.Lstat(filepath.Join(e.userHome(), ".claude/skills/alpha")); err == nil {
-		t.Fatal("link left")
+	for _, p := range []string{e.store("alpha"), filepath.Join(e.userHome(), ".claude/skills/alpha"), filepath.Join(e.userHome(), ".agents/skills/alpha")} {
+		if _, err := os.Lstat(p); err == nil {
+			t.Fatalf("%s left behind", p)
+		}
 	}
 	b, _ = os.ReadFile(filepath.Join(e.userHome(), ".agents/.skill-lock.json"))
 	if strings.Contains(string(b), `"alpha"`) {
 		t.Fatal("lock entry left")
 	}
-	waitFor(t, "the hub to drop alpha", func() bool { return !slices.Contains(uris(allSkills(t, s)), "skill://alpha/SKILL.md") })
 }
 
 // A folder source installs without a hub, and only for the agents asked.
@@ -161,12 +188,11 @@ func TestSkillsManagerFolderSourceWithoutAHub(t *testing.T) {
 	e := newEnv(t)
 	src := filepath.Join(e.root, "my-skill")
 	writeSkill(t, src, "my-skill", "Mine.", "# Mine\n")
-	r := e.cli("skills", "add", src, "--agent", "codex")
-	if r["exitError"] != nil {
+	if r := e.cli("skills", "add", src, "--agent", "codex"); r["exitError"] != nil {
 		t.Fatal(r)
 	}
 	got := installed(e)["my-skill"]
-	if a := agentsOf(got); !slices.Equal(a, []string{"codex"}) || got["source"] != src {
+	if a := agentsOf(got); !slices.Equal(a, []string{"agents"}) || got["source"] != src {
 		t.Fatal(got)
 	}
 	if _, err := os.Lstat(filepath.Join(e.userHome(), ".claude/skills/my-skill")); err == nil {
@@ -177,53 +203,54 @@ func TestSkillsManagerFolderSourceWithoutAHub(t *testing.T) {
 	}
 }
 
-// check finds updates without applying them; --enabled turns a skill off
-// everywhere; share stops and starts the hub serving installed skills.
-func TestSkillsCheckEnableAndShare(t *testing.T) {
+// manage moves real folders (as npx skills leaves them) into the store and
+// links them back, keeping their source for updates.
+func TestSkillsManageAdoptsAgentFolders(t *testing.T) {
 	e := newEnv(t)
-	os.MkdirAll(filepath.Join(e.userHome(), ".claude"), 0o755)
-	repo := filepath.Join(e.root, "repo")
-	gitRepo(t, repo, "alpha")
-	url := "file://" + repo
-	e.writeConfig(e.fake("echo", []string{"echo"}))
-	e.startDaemon()
-	s := e.shim()
-	s.initialize()
-	e.cli("skills", "add", url)
-	waitFor(t, "alpha served", func() bool { return slices.Contains(uris(allSkills(t, s)), "skill://alpha/SKILL.md") })
-	rep := e.cli("skills")
-	if rep["shared"] != true || installed(e)["alpha"]["enabled"] != true || installed(e)["alpha"]["toggleable"] != true {
-		t.Fatal(rep)
-	}
+	// npx skills' layout: a real folder in ~/.agents/skills, a link from
+	// ~/.claude/skills, and its lock entry.
+	writeSkill(t, filepath.Join(e.userHome(), ".agents/skills/npx-one"), "npx-one", "From npx.", "")
+	os.MkdirAll(filepath.Join(e.userHome(), ".claude/skills"), 0o755)
+	os.Symlink("../../.agents/skills/npx-one", filepath.Join(e.userHome(), ".claude/skills/npx-one"))
+	os.WriteFile(filepath.Join(e.userHome(), ".agents/.skill-lock.json"), []byte(`{"version":3,"skills":{"npx-one":{"source":"o/r","sourceType":"github","sourceUrl":"https://github.com/o/r.git"}}}`), 0o644)
+	// A real folder straight in ~/.claude/skills.
+	writeSkill(t, filepath.Join(e.userHome(), ".claude/skills/mine"), "mine", "By hand.", "")
 
-	if r := e.cli("skills", "check"); dig(r, "results", 0, "status") != "unchanged" {
+	before := installed(e)
+	if before["npx-one"]["managed"] != false || before["mine"]["claude"] != "folder" {
+		t.Fatal(before)
+	}
+	r := e.cli("skills", "manage", "--all", "-y")
+	if r["exitError"] != nil || len(r["results"].([]any)) != 2 {
 		t.Fatal(r)
 	}
-	os.WriteFile(filepath.Join(repo, "skills/alpha/more.md"), []byte("more\n"), 0o644)
-	git(t, repo, "add", ".")
-	git(t, repo, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "more")
-	if r := e.cli("skills", "check"); dig(r, "results", 0, "status") != "available" {
-		t.Fatal(r)
+	after := installed(e)
+	for _, n := range []string{"npx-one", "mine"} {
+		if after[n]["managed"] != true {
+			t.Fatal(after[n])
+		}
 	}
-	if _, err := os.Stat(filepath.Join(e.userHome(), ".agents/skills/alpha/more.md")); err == nil {
-		t.Fatal("check installed the update")
-	}
-
-	e.cli("skills", "set", "alpha", "--enabled", "off")
-	if got := installed(e)["alpha"]; got["enabled"] != false || slices.Contains(agentsOf(got), "claude-code") {
+	if got := linkTarget(t, filepath.Join(e.userHome(), ".agents/skills/npx-one")); got != e.store("npx-one") {
 		t.Fatal(got)
 	}
-	waitFor(t, "alpha off", func() bool { return !slices.Contains(uris(allSkills(t, s)), "skill://alpha/SKILL.md") })
-	e.cli("skills", "set", "alpha", "--enabled", "on")
-	if got := installed(e)["alpha"]; got["enabled"] != true || !slices.Contains(agentsOf(got), "claude-code") {
+	if got := linkTarget(t, filepath.Join(e.userHome(), ".claude/skills/npx-one")); got != e.store("npx-one") {
+		t.Fatalf("claude link %q", got)
+	}
+	if got := linkTarget(t, filepath.Join(e.userHome(), ".claude/skills/mine")); got != e.store("mine") {
 		t.Fatal(got)
 	}
-
-	e.cli("skills", "share", "off")
-	waitFor(t, "sharing off", func() bool { return len(allSkills(t, s)) == 0 })
-	if e.cli("skills")["shared"] != false {
-		t.Fatal("still shared")
+	if after["npx-one"]["kind"] != "source" || after["npx-one"]["source"] != "o/r" {
+		t.Fatal(after["npx-one"])
 	}
-	e.cli("skills", "share", "on")
-	waitFor(t, "sharing on", func() bool { return slices.Contains(uris(allSkills(t, s)), "skill://alpha/SKILL.md") })
+	if !slices.Equal(agentsOf(after["mine"]), []string{"claude-code"}) {
+		t.Fatal(agentsOf(after["mine"]))
+	}
+	// Now it can reach other agents too.
+	e.cli("skills", "set", "mine", "--agents", "on")
+	if !slices.Equal(agentsOf(installed(e)["mine"]), []string{"claude-code", "agents"}) {
+		t.Fatal("agents link")
+	}
+	if r := e.cli("skills", "manage", "mine"); r["error"] == nil {
+		t.Fatal("managed twice")
+	}
 }
