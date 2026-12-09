@@ -56,6 +56,18 @@ struct Toast {
     until: Instant,
 }
 
+/// An agent's server being added or edited in Settings › Agents.
+pub struct AgentEdit {
+    pub agent: String,
+    /// The server's name before the edit; None when adding.
+    pub original: Option<String>,
+    pub name: TextEdit,
+    pub command: TextEdit,
+    pub url: TextEdit,
+    pub env: TextEdit,
+    pub remote: bool,
+}
+
 /// The server being edited.
 struct Editing {
     name: String,
@@ -106,8 +118,14 @@ struct State {
     show_at_launch: bool,
     confirm_uninstall: bool,
     agents: Option<Value>,
-    import: Option<Value>,
     login: Option<bool>,
+    /// `agents servers`: each agent's own MCP servers.
+    agent_servers: Option<Value>,
+    agent_edit: Option<AgentEdit>,
+    /// (agent, server) waiting for a remove to be confirmed.
+    agent_removing: Option<(String, String)>,
+    /// The agent whose Move All is waiting to be confirmed.
+    confirm_move_all: Option<String>,
 }
 
 impl State {
@@ -491,11 +509,6 @@ fn add_folder(st: &mut State, _tx: &mut Tx) {
     });
 }
 
-fn check_agents(st: &mut State) {
-    run(st, "agents", args(&["agents", "--check"]), |st, _, r| {
-        st.agents = r.ok();
-    });
-}
 
 // MARK: look
 
@@ -1845,7 +1858,10 @@ fn new_state(me: AppHandle<State>) -> State {
         show_at_launch: settings::show_at_launch(),
         confirm_uninstall: false,
         agents: None,
-        import: None,
+        agent_servers: None,
+        agent_edit: None,
+        agent_removing: None,
+        confirm_move_all: None,
         #[cfg(target_os = "macos")]
         login: std::env::current_exe()
             .is_ok_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"))
@@ -1877,8 +1893,7 @@ fn main() {
             true
         });
 
-    let settings_app = App::new(AppSpec::new("MCP Hub Settings", (settings::WIDTH, 560.0), || unreachable!(), settings::view))
-        .fit_content_height()
+    let settings_app = App::new(AppSpec::new("MCP Hub Settings", (settings::WIDTH, 720.0), || unreachable!(), settings::view))
         .titlebar(Titlebar::new(settings::TITLEBAR).traffic_lights(14.0, 14.0))
         .windowless()
         .keep_running();
@@ -1913,7 +1928,9 @@ fn main() {
             WindowSpec::from_app("main", app)
                 .options(WindowOptions { visible: false, resizable: true, min_size: Some((780.0, 520.0)), ..WindowOptions::default() })
                 .into(),
-            WindowSpec::from_app("settings", settings_app).options(WindowOptions { visible: false, resizable: false, ..WindowOptions::default() }).into(),
+            WindowSpec::from_app("settings", settings_app)
+                .options(WindowOptions { visible: false, resizable: true, min_size: Some((settings::WIDTH, 420.0)), ..WindowOptions::default() })
+                .into(),
         ];
         windows
     });

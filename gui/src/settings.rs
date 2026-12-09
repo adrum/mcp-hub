@@ -6,12 +6,12 @@
 use std::path::PathBuf;
 use std::thread;
 
-use rune::{Align, Color, Cx, El, Icon, Key, KeyEvent, Shadow, Transition, Tx, col, el, icon, oklch, row, spacer, text};
+use rune::{Align, Color, Cx, El, Icon, Key, KeyEvent, ScrollSpec, Shadow, TextEdit, Transition, Tx, col, el, icon, oklch, row, spacer, text};
 use serde_json::Value;
 
 use super::cli::{self, b, list, n, s};
 use super::{
-    Palette, State, act, args, button, check_agents, chip, copy, danger_button, font, glyphs, mono, palette,
+    Palette, State, act, args, button, chip, copy, danger_button, font, glyphs, mono, palette,
     plural, run, spinner, switch, tilde, toast,
 };
 
@@ -321,100 +321,313 @@ fn uninstall(st: &mut State) {
 
 // MARK: Agents
 
+/// Read every agent's own servers again.
+pub fn load_agents(st: &mut State) {
+    run(st, "agent-servers", args(&["agents", "servers"]), |st, tx, r| match r {
+        Ok(v) => st.agent_servers = Some(v),
+        Err(e) => toast(st, tx, e, true),
+    });
+}
+
+/// Run an agent command, show its result, and reload the servers.
+fn agent_act(st: &mut State, key: &str, argv: Vec<String>) {
+    run(st, key, argv, |st, tx, r| {
+        match r {
+            Ok(v) => {
+                let msg = match list(&v, &["results"]) {
+                    [] => cli::message(&v, "Done"),
+                    results => {
+                        let moved: Vec<&str> = results.iter().filter(|r| s(r, &["status"]) == "moved").map(|r| s(r, &["name"])).collect();
+                        format!("Moved {} to the hub", moved.join(", "))
+                    }
+                };
+                toast(st, tx, msg, false);
+            }
+            Err(e) => toast(st, tx, e, true),
+        }
+        st.agents = None;
+        load_agents(st);
+    });
+}
+
+fn start_agent_edit(st: &mut State, agent: &str, server: Option<&Value>) {
+    st.agent_removing = None;
+    st.agent_edit = Some(match server {
+        Some(sv) => {
+            let mut words = vec![cli::quote(s(sv, &["command"]))];
+            words.extend(list(sv, &["args"]).iter().filter_map(Value::as_str).map(cli::quote));
+            let env = sv.get("env").and_then(Value::as_object).map(|m| {
+                let mut keys: Vec<&String> = m.keys().collect();
+                keys.sort();
+                keys.iter().map(|k| format!("{k}={}", m[*k].as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n")
+            });
+            super::AgentEdit {
+                agent: agent.to_string(),
+                original: Some(s(sv, &["name"]).to_string()),
+                name: TextEdit::new(s(sv, &["name"])),
+                command: TextEdit::new(if s(sv, &["transport"]) == "stdio" { words.join(" ") } else { String::new() }),
+                url: TextEdit::new(s(sv, &["url"])),
+                env: TextEdit::new(env.unwrap_or_default()),
+                remote: s(sv, &["transport"]) != "stdio",
+            }
+        }
+        None => super::AgentEdit {
+            agent: agent.to_string(),
+            original: None,
+            name: TextEdit::new(""),
+            command: TextEdit::new(""),
+            url: TextEdit::new(""),
+            env: TextEdit::new(""),
+            remote: false,
+        },
+    });
+}
+
+fn save_agent_edit(st: &mut State, tx: &mut Tx) {
+    let Some(e) = &st.agent_edit else { return };
+    let name = e.name.text.trim().to_string();
+    if name.is_empty() {
+        return toast(st, tx, "Give the server a name", true);
+    }
+    let verb = if e.original.is_some() { "set" } else { "add" };
+    let mut argv = args(&["agents", "servers", verb, &e.agent, &name]);
+    if e.remote {
+        argv.push("--url".into());
+        argv.push(e.url.text.trim().to_string());
+    } else {
+        if let Err(msg) = super::env_args(&e.env.text, &mut argv) {
+            return toast(st, tx, msg, true);
+        }
+        argv.push("--command-line".into());
+        argv.push(e.command.text.trim().to_string());
+    }
+    let renamed = e.original.as_ref().filter(|o| **o != name).cloned();
+    let agent = e.agent.clone();
+    run(st, "agent-save", argv, move |st, tx, r| {
+        match r {
+            Ok(v) => {
+                st.agent_edit = None;
+                toast(st, tx, cli::message(&v, "Saved"), false);
+            }
+            Err(e) => toast(st, tx, e, true),
+        }
+        // A rename: the old entry goes once the new one is in.
+        if let (Some(old), None) = (renamed, st.agent_edit.as_ref()) {
+            agent_act(st, "agent-rename", args(&["agents", "servers", "remove", &agent, &old]));
+        } else {
+            load_agents(st);
+        }
+    });
+}
+
+fn agent_form(l: Look, st: &State, e: &super::AgentEdit) -> El {
+    let p = l.p;
+    let kind = |label: &'static str, remote: bool| {
+        let on = e.remote == remote;
+        row()
+            .key(format!("agent-kind-{label}"))
+            .h(22.0)
+            .px(10.0)
+            .radius(6.0)
+            .center()
+            .fill(if on { l.card } else { Color::TRANSPARENT })
+            .role("tab")
+            .checked(on)
+            .label(label)
+            .child(text(label).font(font(11.5, if on { 620.0 } else { 500.0 })).color(if on { p.text } else { p.secondary }))
+            .on_press(move |st: &mut State| {
+                if let Some(e) = st.agent_edit.as_mut() {
+                    e.remote = remote;
+                }
+            })
+    };
+    let mut form = col()
+        .key("agent-form")
+        .w_full()
+        .px(12.0)
+        .py(12.0)
+        .gap(10.0)
+        .child(row().padding(2.0).gap(2.0).radius(8.0).fill(p.ink.alpha(if p.dark { 0.08 } else { 0.05 })).child(kind("Local (command)", false)).child(kind("Remote (URL)", true)))
+        .child(super::labeled(p, "Name", super::field(p, &e.name, "agent-name", "sentry", |st| &mut st.agent_edit.as_mut().unwrap().name, None)));
+    if e.remote {
+        form = form.child(super::labeled(p, "URL", super::field(p, &e.url, "agent-url", "https://example.com/mcp", |st| &mut st.agent_edit.as_mut().unwrap().url, None)));
+    } else {
+        form = form
+            .child(super::labeled(p, "Command", super::field(p, &e.command, "agent-command", "npx -y @sentry/mcp-server", |st| &mut st.agent_edit.as_mut().unwrap().command, None)))
+            .child(super::labeled(p, "Environment (one KEY=VALUE per line)", super::area(p, &e.env, "agent-env", "API_KEY=...", |st| &mut st.agent_edit.as_mut().unwrap().env)));
+    }
+    form.child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .child(spacer())
+            .child(button(p, "Cancel", false).on_press(|st: &mut State| st.agent_edit = None))
+            .child(if st.busy.contains("agent-save") {
+                spinner(p, 16.0)
+            } else {
+                button(p, if e.original.is_some() { "Save" } else { "Add Server" }, true).on_press_tx(save_agent_edit)
+            }),
+    )
+}
+
+fn agent_server_row(l: Look, st: &State, agent: &str, sv: &Value) -> El {
+    let p = l.p;
+    let name = s(sv, &["name"]).to_string();
+    let what = if s(sv, &["transport"]) == "stdio" {
+        let mut w = vec![cli::quote(s(sv, &["command"]))];
+        w.extend(list(sv, &["args"]).iter().filter_map(Value::as_str).map(cli::quote));
+        w.join(" ")
+    } else {
+        format!("{} · {}", s(sv, &["transport"]), s(sv, &["url"]))
+    };
+    let mut title = row().gap(6.0).center_y().child(text(name.clone()).font(font(13.0, 600.0)).color(p.text));
+    if b(sv, &["isHub"]) {
+        title = title.child(chip(p, "MCP Hub", p.accent));
+    } else if b(sv, &["sameAsHub"]) {
+        title = title.child(chip(p, "Also in the hub", p.orange));
+    } else if b(sv, &["inHub"]) {
+        title = title.child(chip(p, "Hub has a different one", p.orange));
+    }
+    if !b(sv, &["enabled"]) {
+        title = title.child(chip(p, "Off", p.secondary));
+    }
+    let mut info = col().grow(1.0).shrink().gap(2.0).child(title).child(text(what).font(mono(11.0, 450.0)).color(p.secondary).truncate());
+    if !b(sv, &["shareable"]) && !b(sv, &["isHub"]) {
+        info = info.child(text(format!("Stays in the agent: {}", s(sv, &["why"]))).w_full().wrap().font(font(11.0, 450.0).lh(14.0)).color(p.tertiary));
+    }
+    let key = format!("{agent}/{name}");
+    let trailing = if st.agent_removing.as_ref().is_some_and(|(a, n)| a == agent && *n == name) {
+        let (ag, n) = (agent.to_string(), name.clone());
+        row()
+            .gap(6.0)
+            .child(button(p, "Keep", false).on_press(|st: &mut State| st.agent_removing = None))
+            .child(danger_button(p, "Remove").on_press(move |st: &mut State| {
+                st.agent_removing = None;
+                agent_act(st, &format!("remove-{ag}/{n}"), args(&["agents", "servers", "remove", &ag, &n]));
+            }))
+    } else if st.busy.iter().any(|k| k.ends_with(&key)) {
+        spinner(p, 16.0)
+    } else if b(sv, &["isHub"]) {
+        el()
+    } else {
+        let mut r = row().gap(4.0).center_y();
+        if b(sv, &["shareable"]) && (!b(sv, &["inHub"]) || b(sv, &["sameAsHub"])) {
+            let (ag, n) = (agent.to_string(), name.clone());
+            r = r.child(
+                button(p, if b(sv, &["sameAsHub"]) { "Drop Duplicate" } else { "Move to Hub" }, true)
+                    .help("Run it once in the hub for every session, and take it out of the agent")
+                    .on_press(move |st: &mut State| agent_act(st, &format!("move-{ag}/{n}"), args(&["agents", "servers", "move", &ag, &n]))),
+            );
+        }
+        let (ag, sv2, ag2, n2) = (agent.to_string(), sv.clone(), agent.to_string(), name.clone());
+        r.child(super::glyph_button(p, format!("edit-{key}"), &glyphs::GEAR, format!("Edit {name}")).on_press(move |st: &mut State| start_agent_edit(st, &ag, Some(&sv2))))
+            .child(super::glyph_button(p, format!("remove-{key}"), &glyphs::TRASH, format!("Remove {name}")).on_press(move |st: &mut State| st.agent_removing = Some((ag2.clone(), n2.clone()))))
+    };
+    let mut card = col().w_full().child(row().key(format!("agent-server-{key}")).w_full().px(12.0).py(9.0).gap(12.0).center_y().child(info).child(trailing));
+    if let Some(e) = st.agent_edit.as_ref().filter(|e| e.agent == agent && e.original.as_deref() == Some(name.as_str())) {
+        card = card.child(agent_form(l, st, e));
+    }
+    card
+}
+
+fn agent_section(l: Look, st: &State, rep: &Value) -> El {
+    let p = l.p;
+    let id = s(rep, &["agent"]).to_string();
+    let name = s(rep, &["name"]).to_string();
+    if !b(rep, &["installed"]) {
+        return section(l, &name, vec![form_row(l, &format!("{name} isn't installed"), None, el())]);
+    }
+    let added = b(rep, &["hubAdded"]);
+    let hub_key = format!("hub-{id}");
+    let hub_control = if st.busy.contains(&hub_key) {
+        spinner(p, 16.0)
+    } else if added {
+        let ag = id.clone();
+        row().gap(8.0).center_y().child(chip(p, "Added", p.green)).child(button(p, "Remove", false).on_press(move |st: &mut State| agent_act(st, &format!("hub-{ag}"), args(&["agents", "remove", &ag]))))
+    } else {
+        let ag = id.clone();
+        button(p, "Add", true).on_press(move |st: &mut State| agent_act(st, &format!("hub-{ag}"), args(&["agents", "add", &ag])))
+    };
+    let mut rows = vec![form_row(
+        l,
+        "MCP Hub",
+        Some(&if added { format!("Every {name} session gets the hub's servers.") } else { format!("Add the hub so {name} gets its servers.") }),
+        hub_control,
+    )];
+    let servers: Vec<&Value> = list(rep, &["servers"]).iter().filter(|sv| !b(sv, &["isHub"])).collect();
+    let movable = servers.iter().filter(|sv| b(sv, &["shareable"]) && (!b(sv, &["inHub"]) || b(sv, &["sameAsHub"]))).count();
+    if movable > 0 {
+        let ag = id.clone();
+        let control = if st.confirm_move_all.as_deref() == Some(id.as_str()) {
+            row().gap(6.0).child(button(p, "Cancel", false).on_press(|st: &mut State| st.confirm_move_all = None)).child(button(p, "Move All", true).on_press(move |st: &mut State| {
+                st.confirm_move_all = None;
+                agent_act(st, &format!("move-all-{ag}"), args(&["agents", "servers", "move", &ag, "--all"]));
+            }))
+        } else if st.busy.contains(&format!("move-all-{id}")) {
+            spinner(p, 16.0)
+        } else {
+            let ag = id.clone();
+            button(p, &format!("Move {movable} to the Hub…"), false).on_press(move |st: &mut State| st.confirm_move_all = Some(ag.clone()))
+        };
+        rows.push(form_row(
+            l,
+            &format!("{} {name} runs itself could run once in the hub", plural(movable as u64, "server", "servers")),
+            Some(&format!("Moving copies each into the hub and takes it out of {name}; the hub is added if needed. {name}'s config is backed up first.")),
+            control,
+        ));
+    }
+    for sv in &servers {
+        rows.push(agent_server_row(l, st, &id, sv));
+    }
+    if let Some(e) = st.agent_edit.as_ref().filter(|e| e.agent == id && e.original.is_none()) {
+        rows.push(agent_form(l, st, e));
+    } else {
+        let ag = id.clone();
+        rows.push(form_row(
+            l,
+            &format!("Add a server to {name}"),
+            None,
+            button(p, "Add Server…", false).on_press(move |st: &mut State| start_agent_edit(st, &ag, None)),
+        ));
+    }
+    col().w_full().gap(6.0).child(section(l, &name, rows)).child(
+        text(format!("{name}'s servers are changed with its own CLI; {} is backed up before each change.", s(rep, &["config"])))
+            .w_full()
+            .wrap()
+            .pl(2.0)
+            .font(font(11.0, 450.0))
+            .color(p.tertiary),
+    )
+}
+
 fn agents(l: Look, st: &State) -> El {
     let p = l.p;
-    let claude = st.agents.as_ref().and_then(|a| list(a, &["agents"]).iter().find(|x| s(x, &["name"]) == "claude-code").cloned());
-    let busy = st.busy.contains("agents") || st.busy.contains("add-claude") || st.busy.contains("remove-claude");
-    let (caption, control) = match (&claude, busy) {
-        (_, true) => ("Checking…".to_string(), spinner(p, 16.0)),
-        (None, _) => ("Not checked yet".to_string(), button(p, "Check", false).on_press(check_agents)),
-        (Some(c), _) if !b(c, &["installed"]) => ("Not installed".to_string(), el()),
-        (Some(c), _) if b(c, &["configured"]) => (
-            "Every Claude Code session uses the hub.".to_string(),
-            row().gap(8.0).center_y().child(chip(p, "Added", p.green)).child(button(p, "Remove", false).on_press(|st: &mut State| {
-                run(st, "remove-claude", args(&["agents", "remove", "claude-code"]), |st, tx, r| {
-                    match r {
-                        Ok(v) => toast(st, tx, cli::message(&v, "Removed"), false),
-                        Err(e) => toast(st, tx, e, true),
-                    }
-                    check_agents(st);
-                });
-            })),
-        ),
-        (Some(_), _) => (
-            "Adds the hub to Claude Code for all your projects.".to_string(),
-            button(p, "Add", true).on_press(|st: &mut State| {
-                run(st, "add-claude", args(&["agents", "add", "claude-code"]), |st, tx, r| {
-                    match r {
-                        Ok(v) => toast(st, tx, cli::message(&v, "Added"), false),
-                        Err(e) => toast(st, tx, e, true),
-                    }
-                    check_agents(st);
-                });
-            }),
-        ),
-    };
     let command: Vec<String> = st
         .agents
         .as_ref()
         .map(|a| list(a, &["command"]).iter().filter_map(Value::as_str).map(cli::quote).collect())
-        .unwrap_or_else(|| cli::binary().map(|b| vec![b.display().to_string()]).unwrap_or_default());
+        .unwrap_or_else(|| cli::binary().map(|b| vec![cli::quote(&b.display().to_string())]).unwrap_or_default());
     let command = command.join(" ");
     let copy_cmd = command.clone();
-    let mut sections = col()
-        .w_full()
-        .gap(20.0)
-        .child(section(
-            l,
-            "Agents",
-            vec![
-                form_row(l, "Claude Code", Some(&caption), control),
-                form_row(
-                    l,
-                    "Any other MCP client",
-                    Some(&format!("Add a stdio server that runs {command}")),
-                    button(p, "Copy", false).on_press_tx(move |st: &mut State, tx| copy(st, tx, &copy_cmd, "Copied the command for your agent's MCP config")),
-                ),
-            ],
-        ));
-    let import = if st.busy.contains("import") {
-        spinner(p, 16.0)
-    } else {
-        button(p, "Import", true).on_press(|st: &mut State| {
-            run(st, "import", args(&["import"]), |st, tx, r| match r {
-                Ok(v) => {
-                    let added = n(&v, &["added"]);
-                    toast(st, tx, if added == 0 { "Nothing new to import".to_string() } else { format!("Imported {}", plural(added, "server", "servers")) }, false);
-                    st.import = Some(v);
-                }
-                Err(e) => toast(st, tx, e, true),
-            })
-        })
-    };
-    let mut rows = vec![form_row(
-        l,
-        "Copy Claude Code's servers here",
-        Some("Reads ~/.claude.json and never changes it. Servers that can't be shared yet (porthole, glab) stay in Claude Code."),
-        import,
-    )];
-    if let Some(plan) = &st.import {
-        let commands: Vec<&str> = list(plan, &["commands"]).iter().filter_map(Value::as_str).collect();
-        if !commands.is_empty() {
-            let all = commands.join("\n");
-            rows.push(
-                col()
-                    .w_full()
-                    .px(12.0)
-                    .py(10.0)
-                    .gap(8.0)
-                    .child(text("To switch Claude Code over, run these in a terminal (back up ~/.claude.json first):").w_full().wrap().font(font(11.5, 450.0).lh(15.0)).color(p.secondary))
-                    .child(text(all.clone()).w_full().wrap().selectable(true).font(mono(11.5, 450.0).lh(17.0)).color(p.text))
-                    .child(row().w_full().child(spacer()).child(button(p, "Copy Commands", false).on_press_tx(move |st: &mut State, tx| copy(st, tx, &all, "Copied the commands")))),
-            );
+    let mut page = col().w_full().gap(20.0);
+    match &st.agent_servers {
+        None => page = page.child(row().w_full().center().py(20.0).child(spinner(p, 18.0))),
+        Some(v) => {
+            for rep in list(v, &["agents"]) {
+                page = page.child(agent_section(l, st, rep));
+            }
         }
     }
-    sections = sections.child(section(l, "Import from Claude Code", rows));
-    sections
+    page.child(section(
+        l,
+        "Other MCP clients",
+        vec![form_row(
+            l,
+            "Any other MCP client",
+            Some(&format!("Add a stdio server that runs {command}")),
+            button(p, "Copy", false).on_press_tx(move |st: &mut State, tx| copy(st, tx, &copy_cmd, "Copied the command for your agent's MCP config")),
+        )],
+    ))
 }
 
 // MARK: About
@@ -484,8 +697,8 @@ fn toolbar(l: Look, st: &State) -> El {
                 .child(text(tab.title()).font(font(11.0, if on { 600.0 } else { 500.0 })).color(if on { p.text } else { p.secondary }))
                 .on_press(move |st: &mut State| {
                     st.settings_tab = tab;
-                    if tab == Tab::Agents && st.agents.is_none() {
-                        check_agents(st);
+                    if tab == Tab::Agents {
+                        load_agents(st);
                     }
                 }),
         );
@@ -511,6 +724,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     let ground = rune::color::hex(if l.p.dark { "#1e1e1e" } else { "#f6f6f6" }).unwrap_or(Color::BLACK);
     let mut root = col()
         .w_full()
+        .h_full()
         .fill(ground)
         .on_key(|_: &mut State, ev: &KeyEvent, tx: &mut Tx| {
             if ev.mods.cmd && ev.key == Key::Text("w".into()) {
@@ -521,7 +735,15 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
         })
         .child(toolbar(l, st))
         .child(el().h(0.5).w_full().fill(l.p.hairline))
-        .child(col().key(format!("settings-page-{}", st.settings_tab.title())).w_full().px(20.0).pt(18.0).pb(22.0).transition(Transition::opacity()).child(page));
+        .child(
+            col()
+                .key(format!("settings-scroll-{}", st.settings_tab.title()))
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec { stick_bottom: false })
+                .child(col().key(format!("settings-page-{}", st.settings_tab.title())).w_full().px(20.0).pt(18.0).pb(22.0).transition(Transition::opacity()).child(page)),
+        );
     if let Some(t) = st.toast.as_ref().filter(|t| t.until > std::time::Instant::now()) {
         root = root.child(row().w_full().px(20.0).pb(16.0).child(spacer()).child(super::toast_view(l.p, t)).child(spacer()));
     }
