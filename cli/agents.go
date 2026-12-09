@@ -266,6 +266,22 @@ func xmlEscape(s string) string {
 	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)
 }
 
+// associated ties the LaunchAgent to the app that holds program, so macOS
+// shows it under the app's name in Login Items rather than the binary's.
+func associated(program string) string {
+	i := strings.Index(program, ".app/Contents/MacOS/")
+	if i < 0 {
+		return ""
+	}
+	info := program[:i+len(".app")] + "/Contents/Info.plist"
+	out, err := exec.Command("/usr/libexec/PlistBuddy", "-c", "Print :CFBundleIdentifier", info).Output()
+	id := strings.TrimSpace(string(out))
+	if err != nil || id == "" {
+		return ""
+	}
+	return fmt.Sprintf("\n  <key>AssociatedBundleIdentifiers</key>\n  <array><string>%s</string></array>", xmlEscape(id))
+}
+
 func (a *app) installCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "install",
@@ -297,10 +313,10 @@ func (a *app) installCmd() *cobra.Command {
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ProcessType</key><string>Interactive</string>
-  <key>StandardErrorPath</key><string>%s</string>
+  <key>StandardErrorPath</key><string>%s</string>%s
 </dict>
 </plist>
-`, a.LaunchAgentLabel, progArgs.String(), xmlEscape(config.ChildPath()), xmlEscape(l.LogFile))
+`, a.LaunchAgentLabel, progArgs.String(), xmlEscape(config.ChildPath()), xmlEscape(l.LogFile), associated(a.DaemonCommand[0]))
 			path := a.plistPath()
 			os.MkdirAll(filepath.Dir(path), 0o755)
 			domain := fmt.Sprintf("gui/%d", os.Getuid())

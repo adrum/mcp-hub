@@ -21,7 +21,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rune::{
-    Align, App, AppHandle, AppSpec, Color, Cx, DisplayTarget, El, Icon, LoopSpec,
+    Align, App, AppHandle, AppSpec, Color, Cx, DisplayTarget, El, Icon, LoopSpec, MenuItem,
     OverlayPlacement, ScreenEdge, ScrollSpec, Shadow, TextEdit, TextStyle, Titlebar, Transition,
     Tx, WindowOptions, WindowSpec, col, el, icon, oklch, row, spacer, text, text_input,
 };
@@ -925,7 +925,7 @@ fn servers_page(p: Palette, st: &State) -> El {
                 p,
                 &glyphs::HUB,
                 "No servers yet",
-                "Add one, or import the servers Claude Code runs from Setup. Every agent session then shares one copy of each.",
+                "Add one, or import the servers Claude Code runs (Settings › Agents). Every agent session then shares one copy of each.",
             ));
         }
     } else {
@@ -1292,26 +1292,28 @@ fn sidebar(p: Palette, st: &State) -> El {
                 .px(8.0)
                 .gap(2.0)
                 .child(item(Tab::Servers, "Servers", &glyphs::SERVER, Some(servers)))
-                .child(item(Tab::Skills, "Skills", &glyphs::BOOK, Some(skills)))
-                .child(
-                    row()
-                        .key("open-settings")
-                        .w_full()
-                        .h(30.0)
-                        .px(10.0)
-                        .gap(8.0)
-                        .radius(7.0)
-                        .center_y()
-                        .hover(p.ink.alpha(0.05))
-                        .role("button")
-                        .label("Settings")
-                        .help("Settings (⌘,)")
-                        .child(icon(&glyphs::GEAR, 16.0).color(p.secondary))
-                        .child(text("Settings").font(font(13.0, 520.0)).color(p.text))
-                        .on_press(|_: &mut State| open_settings()),
-                ),
+                .child(item(Tab::Skills, "Skills", &glyphs::BOOK, Some(skills))),
         )
         .child(spacer())
+        .child(
+            col().w_full().px(8.0).child(
+                row()
+                    .key("open-settings")
+                    .w_full()
+                    .h(30.0)
+                    .px(10.0)
+                    .gap(8.0)
+                    .radius(7.0)
+                    .center_y()
+                    .hover(p.ink.alpha(0.05))
+                    .role("button")
+                    .label("Settings")
+                    .help("Settings (⌘,)")
+                    .child(icon(&glyphs::GEAR, 16.0).color(p.secondary))
+                    .child(text("Settings").font(font(13.0, 520.0)).color(p.text))
+                    .on_press(|_: &mut State| open_settings()),
+            ),
+        )
         .child(
             row()
                 .w_full()
@@ -1516,6 +1518,12 @@ fn main() {
     let init_me = me.clone();
     let app = app
         .init(move || new_state(init_me))
+        // The app menu's Settings… item, with ⌘, as every Mac app has it.
+        .menu_item(
+            MenuItem::new("Settings…", |_: &mut State, _| open_settings())
+                .id("settings")
+                .key_equivalent("cmd+comma".parse().expect("a valid shortcut")),
+        )
         // Opening the app again from Finder or Spotlight shows the window.
         .on_reopen(|_, _, _| {
             open_window();
