@@ -1,7 +1,7 @@
 #!/bin/sh
-# Build "mcp-hub.app": the Mac app, with the mcp-hub CLI beside it inside the
+# Build "MCP Hub.app": the Mac app, with the mcp-hub CLI beside it inside the
 # bundle and the Icon Composer icon (light, dark, tinted and clear) compiled in.
-#   gui/scripts/bundle.sh            release build, into target/mcp-hub.app
+#   gui/scripts/bundle.sh            release build, into "target/MCP Hub.app"
 #   gui/scripts/bundle.sh --debug    debug build (faster, larger)
 #
 # Environment:
@@ -25,7 +25,7 @@ identity=${SIGN_IDENTITY:--}
 go build -trimpath -ldflags "-s -w -X main.version=$version" -o "target/$profile/mcp-hub" ./cmd/mcp-hub
 cargo build $flag -p mcp-hub-gui
 
-app="target/mcp-hub.app"
+app="target/MCP Hub.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "target/$profile/mcp-hub-gui" "target/$profile/mcp-hub" "$app/Contents/MacOS/"
@@ -44,8 +44,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <plist version="1.0">
 <dict>
   <key>CFBundleIdentifier</key><string>com.austindrummond.mcp-hub</string>
-  <key>CFBundleName</key><string>mcp-hub</string>
-  <key>CFBundleDisplayName</key><string>mcp-hub</string>
+  <key>CFBundleName</key><string>MCP Hub</string>
+  <key>CFBundleDisplayName</key><string>MCP Hub</string>
   <key>CFBundleExecutable</key><string>mcp-hub-gui</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleIconFile</key><string>McpHub</string>

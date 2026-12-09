@@ -33,7 +33,7 @@ The hub also serves skills to every agent over MCP (Skills over MCP, SEP-2640, m
 
 ## The Mac app
 
-`mcp-hub-gui` is a window with a menu bar icon: Servers (add, edit, turn on or off, restart, remove), Skills (install from a source, update, remove, choose Claude Code and the hub per skill, server skills, skill folders) and Setup (start or stop the hub, keep it running, add it to Claude Code, import Claude Code's servers). It's a thin wrapper over the CLI: it reads `mcp-hub status --watch --json` and runs `mcp-hub --json …` for every action.
+MCP Hub (`mcp-hub-gui`, bundled as `MCP Hub.app` by `gui/scripts/bundle.sh`) is a window with a menu bar icon: Servers (add, edit, turn on or off, restart, remove), Skills (install from a source, update, remove, choose Claude Code and the hub per skill, server skills, skill folders) and Setup (start or stop the hub, keep it running, add it to Claude Code, import Claude Code's servers). It's a thin wrapper over the CLI: it reads `mcp-hub status --watch --json` and runs `mcp-hub --json …` for every action.
 
 ## CLI
 

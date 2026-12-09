@@ -54,8 +54,8 @@ pub fn set(on: bool) -> Result<String, String> {
     };
     result.map_err(|e| e.localizedDescription().to_string())?;
     Ok(match (on, status()) {
-        (true, Status::NeedsApproval) => "Allow mcp-hub in System Settings to finish".into(),
-        (true, _) => "mcp-hub opens at login".into(),
-        (false, _) => "mcp-hub no longer opens at login".into(),
+        (true, Status::NeedsApproval) => "Allow MCP Hub in System Settings to finish".into(),
+        (true, _) => "MCP Hub opens at login".into(),
+        (false, _) => "MCP Hub no longer opens at login".into(),
     })
 }

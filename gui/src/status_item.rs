@@ -56,12 +56,12 @@ fn apply(item: &NSStatusItem, mtm: MainThreadMarker, running: bool, servers: usi
     };
     let tip = if running {
         format!(
-            "mcp-hub: {} running, {}",
+            "MCP Hub: {} running, {}",
             plural(servers, "server"),
             plural(sessions, "session")
         )
     } else {
-        "mcp-hub: hub off".to_string()
+        "MCP Hub: hub off".to_string()
     };
     let data = NSData::with_bytes(&menu_icon::pdf(state));
     match NSImage::initWithData(mtm.alloc(), &data) {
@@ -71,7 +71,7 @@ fn apply(item: &NSStatusItem, mtm: MainThreadMarker, running: bool, servers: usi
             image.setAccessibilityDescription(Some(&NSString::from_str(&tip)));
             button.setImage(Some(&image));
         }
-        None => button.setTitle(&NSString::from_str("mcp-hub")),
+        None => button.setTitle(&NSString::from_str("MCP Hub")),
     }
     button.setToolTip(Some(&NSString::from_str(&tip)));
 }

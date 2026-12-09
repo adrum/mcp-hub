@@ -1,4 +1,4 @@
-//! mcp-hub's Mac app: a window to manage the MCP servers the hub shares and
+//! MCP Hub, mcp-hub's Mac app: a window to manage the MCP servers the hub shares and
 //! the skills it serves, plus a menu bar icon that shows the hub's state.
 //!
 //! It's a thin wrapper over the `mcp-hub` CLI (see `cli`): everything it
@@ -1265,7 +1265,7 @@ fn sidebar(p: Palette, st: &State) -> El {
                         .grow(1.0)
                         .shrink()
                         .gap(2.0)
-                        .child(text("mcp-hub").font(font(14.0, 700.0)).color(p.text))
+                        .child(text("MCP Hub").font(font(14.0, 700.0)).color(p.text))
                         .child(row().gap(4.0).center_y().child(live_dot(color, running)).child(text(summary).w_full().wrap().font(font(11.0, 500.0).lh(14.0)).color(p.secondary))),
                 ),
         )
@@ -1428,7 +1428,7 @@ fn open_window() {
 }
 
 fn main() {
-    let app = App::new(AppSpec::new("mcp-hub", (900.0, 640.0), || unreachable!(), view))
+    let app = App::new(AppSpec::new("MCP Hub", (900.0, 640.0), || unreachable!(), view))
         .titlebar(Titlebar::new(TITLEBAR).traffic_lights(18.0, 18.0))
         .windowless()
         .keep_running();
