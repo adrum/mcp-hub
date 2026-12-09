@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -320,8 +322,12 @@ func (a *app) installCmd() *cobra.Command {
 			path := a.plistPath()
 			os.MkdirAll(filepath.Dir(path), 0o755)
 			domain := fmt.Sprintf("gui/%d", os.Getuid())
-			// Replace a previous registration (say, from an older binary path).
+			// Replace a previous registration (say, from an older binary path),
+			// and any hub still running, so the new one can take the socket.
 			exec.Command("/bin/launchctl", "bootout", domain+"/"+a.LaunchAgentLabel).Run()
+			if err := a.stopRunningHub(10 * time.Second); err != nil {
+				return err
+			}
 			if err := os.WriteFile(path, []byte(plist), 0o644); err != nil {
 				return err
 			}
@@ -334,6 +340,33 @@ func (a *app) installCmd() *cobra.Command {
 			})
 		},
 	}
+}
+
+// stopRunningHub asks a running hub to exit and waits until its socket is
+// free (SIGKILL after the wait).
+func (a *app) stopRunningHub(wait time.Duration) error {
+	c, err := a.dial()
+	if err != nil {
+		return nil
+	}
+	st, err := c.Status()
+	c.Close()
+	if err != nil || st.PID <= 0 {
+		return nil
+	}
+	syscall.Kill(st.PID, syscall.SIGTERM)
+	deadline := time.Now().Add(wait)
+	for time.Now().Before(deadline) {
+		if c, err := a.dial(); err != nil {
+			return nil
+		} else {
+			c.Close()
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	syscall.Kill(st.PID, syscall.SIGKILL)
+	time.Sleep(300 * time.Millisecond)
+	return nil
 }
 
 func (a *app) uninstallCmd() *cobra.Command {
