@@ -121,6 +121,16 @@ func (a *app) renderStatus(w io.Writer, snap protocol.Snapshot, sessions protoco
 // the hub comes and goes.
 func (a *app) watch() error {
 	enc := json.NewEncoder(a.out)
+	// A UI reads this; when it goes away (this process is orphaned), stop
+	// rather than linger until the next write fails.
+	parent := os.Getppid()
+	go func() {
+		for range time.Tick(2 * time.Second) {
+			if os.Getppid() != parent {
+				os.Exit(0)
+			}
+		}
+	}()
 	last := ""
 	emit := func(s protocol.Snapshot) {
 		b, _ := json.Marshal(s)
