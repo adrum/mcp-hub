@@ -196,7 +196,29 @@ func (a *app) agentsCmd() *cobra.Command {
 			return a.print(protocol.Edited{Message: msg}, func(w io.Writer) { fmt.Fprintln(w, msg) })
 		},
 	}
-	cmd.AddCommand(add)
+	remove := &cobra.Command{
+		Use:   "remove claude-code",
+		Short: "Take the hub out of Claude Code (user scope)",
+		Long:  "Run `claude mcp remove --scope user` for the hub. Your other Claude Code servers stay.",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if args[0] != "claude-code" && args[0] != "claude" {
+				return fmt.Errorf("only claude-code can be changed automatically")
+			}
+			p := findClaude()
+			if p == "" {
+				return fmt.Errorf("Claude Code isn't installed")
+			}
+			msg := "Claude Code no longer uses the hub"
+			if exec.Command(p, "mcp", "get", a.ServerName).Run() != nil {
+				msg = "Claude Code didn't have the hub"
+			} else if out, err := exec.Command(p, "mcp", "remove", "--scope", "user", a.ServerName).CombinedOutput(); err != nil {
+				return fmt.Errorf("claude mcp remove failed: %s", strings.TrimSpace(string(out)))
+			}
+			return a.print(protocol.Edited{Message: msg}, func(w io.Writer) { fmt.Fprintln(w, msg) })
+		},
+	}
+	cmd.AddCommand(add, remove)
 	return cmd
 }
 

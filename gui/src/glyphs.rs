@@ -73,6 +73,16 @@ glyph!(
     "/>",
 );
 
+glyph!(
+    INFO,
+    "info",
+    r#"<circle cx="12" cy="12" r="8.6""#,
+    stroke!(),
+    r#"/><path d="M12 11v5.2""#,
+    stroke!(),
+    r#"/><circle cx="12" cy="7.9" r="1.1" fill="currentColor"/>"#,
+);
+
 // Setup.
 glyph!(
     TERMINAL,
@@ -94,15 +104,6 @@ glyph!(
     POWER,
     "power",
     r#"<path d="M12 3.8v7.4M7.3 6.8a7 7 0 1 0 9.4 0""#,
-    stroke!(),
-    "/>",
-);
-glyph!(
-    LOGIN,
-    "login",
-    r#"<rect x="3.6" y="4.6" width="16.8" height="12" rx="2""#,
-    stroke!(),
-    r#"/><path d="M9 20h6M12 16.6V20""#,
     stroke!(),
     "/>",
 );
@@ -129,18 +130,4 @@ glyph!(
     SPINNER,
     "spinner",
     r#"<path d="M12 4a8 8 0 0 1 8 8" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>"#,
-);
-glyph!(
-    DOC,
-    "doc",
-    r#"<path d="M6.8 3.6h7l4.4 4.4v12.4H6.8ZM13.6 3.6V8h4.4M9.4 12.4h6M9.4 15.8h6""#,
-    stroke!(),
-    "/>",
-);
-glyph!(
-    BRACES,
-    "braces",
-    r#"<path d="M9 4.4c-1.9 0-2.6 1-2.6 2.6v2c0 1.5-.7 2.5-2 3 1.3.5 2 1.5 2 3v2c0 1.6.7 2.6 2.6 2.6M15 4.4c1.9 0 2.6 1 2.6 2.6v2c0 1.5.7 2.5 2 3-1.3.5-2 1.5-2 3v2c0 1.6-.7 2.6-2.6 2.6""#,
-    stroke!(),
-    "/>",
 );

@@ -11,6 +11,7 @@ mod glyphs;
 mod login_item;
 #[cfg(target_os = "macos")]
 mod menu_icon;
+mod settings;
 #[cfg(target_os = "macos")]
 mod status_item;
 
@@ -36,7 +37,6 @@ const TOAST_FOR: Duration = Duration::from_millis(4200);
 enum Tab {
     Servers,
     Skills,
-    Setup,
 }
 
 struct Toast {
@@ -84,10 +84,21 @@ struct State {
     preview: Option<Value>,
     picked: BTreeSet<String>,
     folder: TextEdit,
-    // Setup
+    // Settings
+    settings_tab: settings::Tab,
+    show_at_launch: bool,
+    confirm_uninstall: bool,
     agents: Option<Value>,
     import: Option<Value>,
     login: Option<bool>,
+}
+
+impl State {
+    /// Show an error without a transaction (it clears on the next one).
+    fn toast_error(&mut self, e: String) {
+        self.toast_seq += 1;
+        self.toast = Some(Toast { text: e, failed: true, seq: self.toast_seq, until: Instant::now() + TOAST_FOR });
+    }
 }
 
 // MARK: actions
@@ -1202,182 +1213,6 @@ fn installed_row(p: Palette, st: &State, i: &Value) -> El {
         .child(trailing)
 }
 
-// MARK: setup
-
-fn setup_row(p: Palette, (glyph, hue, chroma): (&'static Icon, f32, f32), title: &str, detail: &str, trailing: El) -> El {
-    row()
-        .w_full()
-        .px(14.0)
-        .py(10.0)
-        .gap(12.0)
-        .center_y()
-        .child(tile(glyph, hue, chroma, 28.0))
-        .child(
-            col()
-                .grow(1.0)
-                .shrink()
-                .gap(2.0)
-                .child(text(title.to_string()).font(font(13.0, 600.0)).color(p.text))
-                .child(text(detail.to_string()).w_full().wrap().font(font(11.5, 450.0).lh(15.0)).color(p.secondary)),
-        )
-        .child(trailing)
-}
-
-fn setup_page(p: Palette, st: &State) -> El {
-    let status = &st.snap["status"];
-    let running = b(status, &["running"]);
-    let launch_agent = s(status, &["launchAgent"]) == "installed";
-    let mut rows = Vec::new();
-
-    let hub_action = if running {
-        busy_button(p, st, "stop", "Stop", false).map_or_else(|| spinner(p, 16.0), |b| b.on_press(|st: &mut State| act(st, "stop", args(&["stop"]))))
-    } else {
-        busy_button(p, st, "start", "Start", true).map_or_else(|| spinner(p, 16.0), |b| b.on_press(|st: &mut State| act(st, "start", args(&["start"]))))
-    };
-    let hub_detail = if running {
-        format!("{} · pid {} · {}", s(status, &["version"]), n(status, &["pid"]), plural(n(status, &["sessions"]), "session", "sessions"))
-    } else {
-        "Not running. Agents start it when they need it.".to_string()
-    };
-    rows.push(setup_row(p, (&glyphs::HUB, 275.0, 0.1), "The hub", &hub_detail, hub_action));
-    let agent_state = s(status, &["launchAgent"]);
-    let (detail, trailing) = if agent_state == "unavailable" {
-        ("Not available in a test setup".to_string(), el())
-    } else if st.busy.contains("launch-agent") {
-        (String::new(), spinner(p, 16.0))
-    } else {
-        (
-            if launch_agent { "Starts at login and restarts if it stops" } else { "Off: agents start it on demand" }.to_string(),
-            switch(p, launch_agent).label("Keep the hub running").on_press(move |st: &mut State| {
-                act(st, "launch-agent", args(&[if launch_agent { "uninstall" } else { "install" }]))
-            }),
-        )
-    };
-    rows.push(setup_row(p, (&glyphs::POWER, 150.0, 0.15), "Keep the hub running", &detail, trailing));
-    #[cfg(target_os = "macos")]
-    if let Some(on) = st.login {
-        rows.push(setup_row(
-            p,
-            (&glyphs::LOGIN, 210.0, 0.03),
-            "Open this app at login",
-            "Keeps the menu bar icon around",
-            switch(p, on).label("Open at login").on_press(move |st: &mut State| {
-                let me = st.me.clone();
-                thread::spawn(move || {
-                    let r = login_item::set(!on);
-                    me.update(move |st, tx| {
-                        st.login = Some(login_item::status() == login_item::Status::On);
-                        match r {
-                            Ok(m) => toast(st, tx, m, false),
-                            Err(e) => toast(st, tx, e, true),
-                        }
-                    });
-                });
-            }),
-        ));
-    }
-    let mut page = col().w_full().gap(18.0).child(col().w_full().gap(10.0).child(section(p, "Hub", el())).child(group(p, rows, 54.0)));
-
-    // Agents
-    let mut agent_rows = Vec::new();
-    let claude = st.agents.as_ref().and_then(|a| list(a, &["agents"]).iter().find(|x| s(x, &["name"]) == "claude-code").cloned());
-    let claude_row = match (&claude, st.busy.contains("agents") || st.busy.contains("add-claude")) {
-        (_, true) => ("Checking…".to_string(), spinner(p, 16.0)),
-        (None, _) => ("Not checked yet".to_string(), button(p, "Check", false).on_press(check_agents)),
-        (Some(c), _) if !b(c, &["installed"]) => ("Not installed".to_string(), el()),
-        (Some(c), _) if b(c, &["configured"]) => ("Uses the hub in every project".to_string(), chip(p, "Added", p.green)),
-        (Some(_), _) => (
-            "Doesn't use the hub yet".to_string(),
-            button(p, "Add", true).on_press(|st: &mut State| {
-                run(st, "add-claude", args(&["agents", "add", "claude-code"]), |st, tx, r| {
-                    match r {
-                        Ok(v) => toast(st, tx, cli::message(&v, "Added"), false),
-                        Err(e) => toast(st, tx, e, true),
-                    }
-                    check_agents(st);
-                });
-            }),
-        ),
-    };
-    agent_rows.push(setup_row(p, (&glyphs::TERMINAL, 45.0, 0.14), "Claude Code", &claude_row.0, claude_row.1));
-    let command: Vec<String> = st
-        .agents
-        .as_ref()
-        .map(|a| list(a, &["command"]).iter().filter_map(Value::as_str).map(cli::quote).collect())
-        .unwrap_or_else(|| cli::binary().map(|b| vec![b.display().to_string()]).unwrap_or_default());
-    let command = command.join(" ");
-    let copy_cmd = command.clone();
-    agent_rows.push(setup_row(
-        p,
-        (&glyphs::BRACES, 250.0, 0.02),
-        "Any other MCP client",
-        &format!("Add a stdio server that runs {command}"),
-        button(p, "Copy", false).on_press_tx(move |st: &mut State, tx| copy(st, tx, &copy_cmd, "Copied the command for your agent's MCP config")),
-    ));
-    page = page.child(col().w_full().gap(10.0).child(section(p, "Agents", el())).child(group(p, agent_rows, 54.0)));
-
-    // Import
-    let import_btn = busy_button(p, st, "import", "Import", true).map_or_else(|| spinner(p, 16.0), |b| {
-        b.on_press(|st: &mut State| {
-            run(st, "import", args(&["import"]), |st, tx, r| match r {
-                Ok(v) => {
-                    let added = n(&v, &["added"]);
-                    toast(st, tx, if added == 0 { "Nothing new to import".to_string() } else { format!("Imported {}", plural(added, "server", "servers")) }, false);
-                    st.import = Some(v);
-                }
-                Err(e) => toast(st, tx, e, true),
-            })
-        })
-    });
-    let mut import = col()
-        .w_full()
-        .gap(10.0)
-        .child(section(p, "Import from Claude Code", el()))
-        .child(group(p, vec![setup_row(p, (&glyphs::IMPORT, 290.0, 0.14), "Copy Claude Code's servers here", "Reads ~/.claude.json and never changes it. Servers that can't be shared yet (porthole, glab) stay in Claude Code.", import_btn)], 54.0));
-    if let Some(plan) = &st.import {
-        let commands: Vec<&str> = list(plan, &["commands"]).iter().filter_map(Value::as_str).collect();
-        if !commands.is_empty() {
-            let all = commands.join("\n");
-            import = import
-                .child(note(p, "To switch Claude Code over, run these in a terminal (back up ~/.claude.json first):"))
-                .child(
-                    col()
-                        .w_full()
-                        .padding(12.0)
-                        .gap(8.0)
-                        .radius(8.0)
-                        .fill(p.group)
-                        .border(0.5, p.hairline)
-                        .child(text(all.clone()).w_full().wrap().selectable(true).font(mono(11.5, 450.0).lh(17.0)).color(p.text))
-                        .child(row().w_full().child(spacer()).child(button(p, "Copy Commands", false).on_press_tx(move |st: &mut State, tx| copy(st, tx, &all, "Copied the commands")))),
-                );
-        }
-    }
-    page = page.child(import);
-
-    // Files
-    let (c2, l2) = (s(status, &["config"]).to_string(), s(status, &["log"]).to_string());
-    let (config, log) = (tilde(&c2), tilde(&l2));
-    page.child(
-        col().w_full().gap(10.0).child(section(p, "Files", el())).child(group(
-            p,
-            vec![
-                setup_row(p, (&glyphs::BRACES, 200.0, 0.1), "Config", &config, button(p, "Open", false).on_press_tx(move |st: &mut State, tx| {
-                    if let Err(e) = cli::open(&c2, false) {
-                        toast(st, tx, e, true)
-                    }
-                })),
-                setup_row(p, (&glyphs::DOC, 30.0, 0.05), "Hub log", &log, button(p, "Open", false).on_press_tx(move |st: &mut State, tx| {
-                    if let Err(e) = cli::open(&l2, true) {
-                        toast(st, tx, e, true)
-                    }
-                })),
-            ],
-            54.0,
-        )),
-    )
-}
-
 // MARK: chrome
 
 fn sidebar(p: Palette, st: &State) -> El {
@@ -1407,12 +1242,7 @@ fn sidebar(p: Palette, st: &State) -> El {
         } else {
             r = r.hover(p.ink.alpha(0.05));
         }
-        r.on_press(move |st: &mut State| {
-            st.tab = tab;
-            if tab == Tab::Setup && st.agents.is_none() {
-                check_agents(st);
-            }
-        })
+        r.on_press(move |st: &mut State| st.tab = tab)
     };
     let servers = list(&st.snap, &["servers", "servers"]).len();
     let skills = list(&st.snap, &["skills", "installed"]).len() + list(&st.snap, &["skills", "skills"]).iter().filter(|k| s(k, &["source"]) == "server").count();
@@ -1463,7 +1293,23 @@ fn sidebar(p: Palette, st: &State) -> El {
                 .gap(2.0)
                 .child(item(Tab::Servers, "Servers", &glyphs::SERVER, Some(servers)))
                 .child(item(Tab::Skills, "Skills", &glyphs::BOOK, Some(skills)))
-                .child(item(Tab::Setup, "Setup", &glyphs::GEAR, None)),
+                .child(
+                    row()
+                        .key("open-settings")
+                        .w_full()
+                        .h(30.0)
+                        .px(10.0)
+                        .gap(8.0)
+                        .radius(7.0)
+                        .center_y()
+                        .hover(p.ink.alpha(0.05))
+                        .role("button")
+                        .label("Settings")
+                        .help("Settings (⌘,)")
+                        .child(icon(&glyphs::GEAR, 16.0).color(p.secondary))
+                        .child(text("Settings").font(font(13.0, 520.0)).color(p.text))
+                        .on_press(|_: &mut State| open_settings()),
+                ),
         )
         .child(spacer())
         .child(
@@ -1498,7 +1344,6 @@ fn header(p: Palette, st: &State) -> El {
             if st.adding { el() } else { button(p, "Add Server", true).on_press(|st: &mut State| { st.adding = true; st.editing = None; }) },
         ),
         Tab::Skills => ("Skills", "Install Agent Skills and choose which ones every agent gets.", el()),
-        Tab::Setup => ("Setup", "Connect your agents and keep the hub running.", el()),
     };
     row()
         .w_full()
@@ -1544,7 +1389,6 @@ fn view(st: &State, cx: &mut Cx<State>) -> El {
     let body = match st.tab {
         Tab::Servers => servers_page(p, st),
         Tab::Skills => skills_page(p, st),
-        Tab::Setup => setup_page(p, st),
     };
     let mut content = col()
         .grow(1.0)
@@ -1558,7 +1402,6 @@ fn view(st: &State, cx: &mut Cx<State>) -> El {
                 .key(match st.tab {
                     Tab::Servers => "scroll-servers",
                     Tab::Skills => "scroll-skills",
-                    Tab::Setup => "scroll-setup",
                 })
                 .w_full()
                 .grow(1.0)
@@ -1581,7 +1424,8 @@ fn view(st: &State, cx: &mut Cx<State>) -> El {
     row().key("root").on_key(keys).w_full().h_full().fill(p.ground).child(sidebar(p, st)).child(el().w(0.5).h_full().fill(p.hairline)).child(content)
 }
 
-/// ⌘W closes the window; ⌘1-3 switch tabs; ⌘N adds a server.
+/// ⌘W closes the window; ⌘1 and ⌘2 switch tabs; ⌘N adds a server; ⌘,
+/// opens Settings.
 fn keys(st: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     if !ev.mods.cmd {
         return false;
@@ -1591,7 +1435,7 @@ fn keys(st: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
         "w" => tx.close_window(),
         "1" => st.tab = Tab::Servers,
         "2" => st.tab = Tab::Skills,
-        "3" => st.tab = Tab::Setup,
+        "," => open_settings(),
         "n" => {
             st.tab = Tab::Servers;
             st.adding = true;
@@ -1602,6 +1446,18 @@ fn keys(st: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
 }
 
 static WINDOW: OnceLock<AppHandle<State>> = OnceLock::new();
+static SETTINGS: OnceLock<AppHandle<State>> = OnceLock::new();
+
+/// Bring the Settings window forward.
+fn open_settings() {
+    if let Some(w) = SETTINGS.get() {
+        if !w.is_visible() {
+            w.place(DisplayTarget::Primary, OverlayPlacement::Edge { edge: ScreenEdge::Top, margin: 120.0, align: Align::Center, inset: 0.0 });
+        }
+        w.open();
+        w.focus();
+    }
+}
 
 /// Bring the window forward.
 fn open_window() {
@@ -1614,6 +1470,42 @@ fn open_window() {
     }
 }
 
+fn new_state(me: AppHandle<State>) -> State {
+    State {
+        me,
+        snap: Value::Null,
+        tab: Tab::Servers,
+        toast: None,
+        toast_seq: 0,
+        busy: BTreeSet::new(),
+        adding: false,
+        add_name: TextEdit::new(""),
+        add_command: TextEdit::new(""),
+        add_env: TextEdit::new(""),
+        editing: None,
+        removing: None,
+        browse: TextEdit::new(""),
+        found: None,
+        audits: std::collections::BTreeMap::new(),
+        open_audit: None,
+        source: TextEdit::new(""),
+        preview: None,
+        picked: BTreeSet::new(),
+        folder: TextEdit::new(""),
+        settings_tab: settings::Tab::General,
+        show_at_launch: settings::show_at_launch(),
+        confirm_uninstall: false,
+        agents: None,
+        import: None,
+        #[cfg(target_os = "macos")]
+        login: std::env::current_exe()
+            .is_ok_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"))
+            .then(|| login_item::status() == login_item::Status::On),
+        #[cfg(not(target_os = "macos"))]
+        login: None,
+    }
+}
+
 fn main() {
     let app = App::new(AppSpec::new("MCP Hub", (900.0, 640.0), || unreachable!(), view))
         .titlebar(Titlebar::new(TITLEBAR).traffic_lights(18.0, 18.0))
@@ -1623,47 +1515,31 @@ fn main() {
     let _ = WINDOW.set(me.clone());
     let init_me = me.clone();
     let app = app
-        .init(move || State {
-            me: init_me,
-            snap: Value::Null,
-            tab: Tab::Servers,
-            toast: None,
-            toast_seq: 0,
-            busy: BTreeSet::new(),
-            adding: false,
-            add_name: TextEdit::new(""),
-            add_command: TextEdit::new(""),
-            add_env: TextEdit::new(""),
-            editing: None,
-            removing: None,
-            browse: TextEdit::new(""),
-            found: None,
-            audits: std::collections::BTreeMap::new(),
-            open_audit: None,
-            source: TextEdit::new(""),
-            preview: None,
-            picked: BTreeSet::new(),
-            folder: TextEdit::new(""),
-            agents: None,
-            import: None,
-            #[cfg(target_os = "macos")]
-            login: std::env::current_exe()
-                .is_ok_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"))
-                .then(|| login_item::status() == login_item::Status::On),
-            #[cfg(not(target_os = "macos"))]
-            login: None,
-        })
+        .init(move || new_state(init_me))
         // Opening the app again from Finder or Spotlight shows the window.
         .on_reopen(|_, _, _| {
             open_window();
             true
         });
 
-    let watched = me.clone();
+    let settings_app = App::new(AppSpec::new("MCP Hub Settings", (settings::WIDTH, 560.0), || unreachable!(), settings::view))
+        .fit_content_height()
+        .titlebar(Titlebar::new(settings::TITLEBAR).traffic_lights(14.0, 14.0))
+        .windowless()
+        .keep_running();
+    let settings_me = settings_app.handle();
+    let _ = SETTINGS.set(settings_me.clone());
+    let init_settings = settings_me.clone();
+    let settings_app = settings_app.init(move || new_state(init_settings));
+
+    let handles = [me.clone(), settings_me.clone()];
     cli::watch(move |snap| {
         #[cfg(target_os = "macos")]
         status_item::set_state(b(&snap, &["status", "running"]), n(&snap, &["status", "up"]) as usize, n(&snap, &["status", "sessions"]) as usize);
-        watched.update(move |st, _| st.snap = snap);
+        for h in &handles {
+            let snap = snap.clone();
+            h.update(move |st, _| st.snap = snap);
+        }
     });
 
     #[cfg(target_os = "macos")]
@@ -1672,14 +1548,17 @@ fn main() {
             open_window();
         }
     });
-    open_window();
+    if settings::show_at_launch() {
+        open_window();
+    }
 
-    // Rune's own arguments (--tree, --snap, --script) run the window headless.
+    // Rune's own arguments (--tree, --snap, --script) run the windows headless.
     rune::run_windows_with_args(rune::RunOptions { accessory: false }, std::env::args().skip(1), move |_| {
         let windows: Vec<rune::AnyWindowSpec> = vec![
             WindowSpec::from_app("main", app)
                 .options(WindowOptions { visible: false, resizable: true, min_size: Some((780.0, 520.0)), ..WindowOptions::default() })
                 .into(),
+            WindowSpec::from_app("settings", settings_app).options(WindowOptions { visible: false, resizable: false, ..WindowOptions::default() }).into(),
         ];
         windows
     });
