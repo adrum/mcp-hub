@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,6 +30,9 @@ func TestAgentServersAreManagedAndMovedToTheHub(t *testing.T) {
 		"tools":    map[string]any{"type": "stdio", "command": fakeBin, "args": []any{"--name", "tools", "--tools", "a"}},
 		"porthole": map[string]any{"type": "stdio", "command": "/Applications/Porthole.app/Contents/MacOS/porthole-mcp"},
 		"docs":     map[string]any{"type": "http", "url": "https://example.com/mcp"},
+		"boost":    map[string]any{"type": "stdio", "command": "php", "args": []any{"artisan", "boost:mcp"}},
+		"repl":     map[string]any{"type": "stdio", "command": "/Applications/ChatGPT.app/Contents/Resources/node_repl"},
+		"herd":     map[string]any{"type": "stdio", "command": "php", "args": []any{"/Applications/Herd.app/Contents/Resources/herd-mcp.phar"}},
 	}}
 	b, _ := json.Marshal(claudeJSON)
 	os.WriteFile(filepath.Join(e.userHome(), ".claude.json"), b, 0o644)
@@ -36,6 +40,11 @@ func TestAgentServersAreManagedAndMovedToTheHub(t *testing.T) {
 	got := agentServers(e, "claude-code")
 	if got["tools"]["shareable"] != true || got["porthole"]["shareable"] != false || got["docs"]["shareable"] != false || got["docs"]["transport"] != "http" {
 		t.Fatal(got)
+	}
+	for name, why := range map[string]string{"boost": "artisan", "repl": "ChatGPT", "herd": "Herd"} {
+		if got[name]["shareable"] != false || !strings.Contains(fmt.Sprint(got[name]["why"]), why) {
+			t.Fatal(name, got[name])
+		}
 	}
 
 	// Add, change, remove on Codex.

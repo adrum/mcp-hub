@@ -55,11 +55,51 @@ func (a *app) agentReport(ag agents.Agent) (protocol.AgentServers, error) {
 		case blocked:
 			s.Why = why
 		default:
-			s.Shareable = true
+			s.Why = unshareable(s)
+			s.Shareable = s.Why == ""
 		}
 		rep.Servers = append(rep.Servers, s)
 	}
 	return rep, nil
+}
+
+// interpreters run a script named by their first argument.
+var interpreters = map[string]bool{
+	"php": true, "node": true, "python": true, "python3": true, "ruby": true,
+	"bun": true, "deno": true, "bash": true, "sh": true, "zsh": true, "perl": true,
+}
+
+// unshareable says why one process can't serve every session, or "".
+func unshareable(s protocol.AgentServer) string {
+	home := config.Home()
+	switch {
+	case strings.HasPrefix(s.Command, filepath.Join(home, ".codex", "plugins")+"/"):
+		return "it comes with a Codex plugin, which manages it"
+	case strings.Contains(s.Command, ".app/") && !strings.Contains(s.Command, "MCP Hub.app/"):
+		app := s.Command[:strings.Index(s.Command, ".app/")]
+		app = app[strings.LastIndex(app, "/")+1:]
+		return fmt.Sprintf("it comes with %s, which manages it and may keep state for each session; it stays until per-session mode exists", app)
+	case s.Cwd == "." || strings.HasPrefix(s.Cwd, "./") || strings.HasPrefix(s.Command, "./"):
+		return "it runs relative to each session's folder; it stays until per-project mode exists"
+	}
+	if interpreters[filepath.Base(s.Command)] {
+		for _, a := range s.Args {
+			if strings.HasPrefix(a, "-") {
+				continue
+			}
+			for _, x := range s.Args {
+				if strings.Contains(x, ".app/") {
+					app := x[:strings.Index(x, ".app/")]
+					return fmt.Sprintf("it comes with %s, which manages it; it stays until per-session mode exists", app[strings.LastIndex(app, "/")+1:])
+				}
+			}
+			if !filepath.IsAbs(a) {
+				return fmt.Sprintf("it runs %s from each session's folder; it stays until per-project mode exists", a)
+			}
+			break
+		}
+	}
+	return ""
 }
 
 func asConfig(s protocol.AgentServer) config.Server {
