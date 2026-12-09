@@ -262,3 +262,40 @@ type SkillsAdded struct {
 	Results []SkillResult `json:"results"`
 	Agents  []string      `json:"agents,omitempty"`
 }
+
+// RegistrySkill is a skill found on skills.sh.
+type RegistrySkill struct {
+	// ID is skills.sh's id: {source}/{skill}.
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	SkillID string `json:"skillId"`
+	// Source is what `skills add` takes: owner/repo or a domain.
+	Source   string `json:"source"`
+	Installs int64  `json:"installs"`
+	URL      string `json:"url"`
+	// Match: exact (every word matched) or partial.
+	Match     string `json:"match"`
+	Installed bool   `json:"installed"`
+}
+
+// SkillsFound is a skills.sh search's results.
+type SkillsFound struct {
+	Query  string          `json:"query"`
+	Skills []RegistrySkill `json:"skills"`
+}
+
+// SkillAudit is one partner's security audit of a skill on skills.sh.
+type SkillAudit struct {
+	Provider   string   `json:"provider"`
+	Status     string   `json:"status"` // pass, warn or fail
+	RiskLevel  string   `json:"riskLevel,omitempty"`
+	Summary    string   `json:"summary,omitempty"`
+	AuditedAt  string   `json:"auditedAt,omitempty"`
+	Categories []string `json:"categories,omitempty"`
+}
+
+// SkillAudits is every audit of one skill (none yet when it's new).
+type SkillAudits struct {
+	ID     string       `json:"id"`
+	Audits []SkillAudit `json:"audits"`
+}

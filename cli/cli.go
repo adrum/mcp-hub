@@ -78,6 +78,7 @@ func (o *Options) defaults() {
 	if o.SkillsHome == nil {
 		o.SkillsHome = skills.DefaultHome
 	}
+	skills.UserAgent = "mcp-hub/" + o.Version
 }
 
 func (a *app) skillsHome() skills.Home { return a.SkillsHome() }

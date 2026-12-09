@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
@@ -288,5 +289,93 @@ func renderInstalled(w io.Writer, list []protocol.InstalledSkill) {
 			from = "(local)"
 		}
 		fmt.Fprintf(w, "  %-28s %-24s %s\n", s.Name, strings.Join(s.Agents, ","), from)
+	}
+}
+
+func (a *app) skillFindCmd() *cobra.Command {
+	var owner string
+	var limit int
+	cmd := &cobra.Command{
+		Use:   "find QUERY...",
+		Short: "Search skills.sh for Agent Skills",
+		Long: "Search skills.sh, the open skills directory, as `npx skills find` does. Install a\n" +
+			"result with `skills add <source> --skill <name>`. --owner limits the search to one\n" +
+			"GitHub owner (an official skills repo, say).",
+		Example: "  mcp-hub skills find react native\n  mcp-hub skills find deploy --owner vercel-labs",
+		Args:    cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			have := map[string]bool{}
+			if list, err := skills.List(a.skillsHome(), nil); err == nil {
+				for _, s := range list {
+					have[s.Name] = true
+				}
+			}
+			found, err := skills.Search(strings.Join(args, " "), owner, limit, func(n string) bool { return have[n] })
+			if err != nil {
+				return err
+			}
+			return a.print(found, func(w io.Writer) {
+				if len(found.Skills) == 0 {
+					fmt.Fprintf(w, "nothing on skills.sh matches %q\n", found.Query)
+					return
+				}
+				tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+				for _, s := range found.Skills {
+					mark := " "
+					if s.Installed {
+						mark = "✓"
+					}
+					fmt.Fprintf(tw, "%s %s\t%s\t%s\n", mark, s.Source+"@"+s.SkillID, installs(s.Installs), s.URL)
+				}
+				tw.Flush()
+				fmt.Fprintf(w, "\nInstall one with: %s skills add <source> --skill <name>\n", a.Use)
+			})
+		},
+	}
+	cmd.Flags().StringVar(&owner, "owner", "", "only skills from this GitHub owner")
+	cmd.Flags().IntVar(&limit, "limit", 25, "at most this many results")
+	return cmd
+}
+
+func installs(n int64) string {
+	switch {
+	case n >= 1_000_000:
+		return strings.Replace(fmt.Sprintf("%.1fM", float64(n)/1e6), ".0M", "M", 1) + " installs"
+	case n >= 1_000:
+		return strings.Replace(fmt.Sprintf("%.1fK", float64(n)/1e3), ".0K", "K", 1) + " installs"
+	}
+	return fmt.Sprintf("%d installs", n)
+}
+
+func (a *app) skillAuditCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:     "audit ID",
+		Short:   "Show skills.sh's security audits of a skill (its id: owner/repo/skill)",
+		Example: "  mcp-hub skills audit vercel-labs/skills/find-skills",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			res, err := skills.Audits(args[0])
+			if err != nil {
+				return err
+			}
+			return a.print(res, func(w io.Writer) {
+				if len(res.Audits) == 0 {
+					fmt.Fprintf(w, "no audits of %s yet\n", res.ID)
+				}
+				for _, au := range res.Audits {
+					risk := ""
+					switch r := strings.ToLower(au.RiskLevel); r {
+					case "":
+					case "none":
+						risk = " (no known risk)"
+					case "safe":
+						risk = " (safe)"
+					default:
+						risk = " (" + r + " risk)"
+					}
+					fmt.Fprintf(w, "%-4s %s%s\n     %s\n", au.Status, au.Provider, risk, oneLine(au.Summary, 100))
+				}
+			})
+		},
 	}
 }

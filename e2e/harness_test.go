@@ -92,7 +92,7 @@ func (e *env) cacheFile(name string) string {
 func (e *env) environ() []string {
 	var out []string
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "MCP_HUB_") && !strings.HasPrefix(kv, "HOME=") {
+		if (!strings.HasPrefix(kv, "MCP_HUB_") || strings.HasPrefix(kv, "MCP_HUB_SKILLS_API=")) && !strings.HasPrefix(kv, "HOME=") {
 			out = append(out, kv)
 		}
 	}
