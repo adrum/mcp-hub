@@ -79,6 +79,10 @@ struct State {
     /// Audits by skills.sh id, loaded when a result is opened.
     audits: std::collections::BTreeMap<String, Value>,
     open_audit: Option<String>,
+    /// Filters installed and server skills.
+    skill_filter: TextEdit,
+    /// What `skills check` found, by name (available, unchanged, failed).
+    checks: Option<std::collections::BTreeMap<String, String>>,
     source: TextEdit,
     /// What `skills add --list` found in the source.
     preview: Option<Value>,
@@ -968,19 +972,23 @@ fn skills_page(p: Palette, st: &State) -> El {
                 .gap(8.0)
                 .center_y()
                 .child(el().grow(1.0).child(field(p, &st.browse, "browse-query", "react native, deploy, testing…", |st| &mut st.browse, Some(search_skills))))
-                .child(search_btn),
+                .child(search_btn)
+                .child(if st.found.is_some() {
+                    button(p, "Clear", false).on_press(|st: &mut State| {
+                        st.found = None;
+                        st.open_audit = None;
+                        st.browse = TextEdit::new("");
+                    })
+                } else {
+                    el()
+                }),
         );
     if let Some(found) = &st.found {
         let hits = list(found, &["skills"]);
         if hits.is_empty() {
             browse = browse.child(note(p, &format!("Nothing on skills.sh matches \u{201c}{}\u{201d}.", s(found, &["query"]))));
         } else {
-            browse = browse
-                .child(group(p, hits.iter().map(|f| found_row(p, st, f)).collect(), 54.0))
-                .child(row().w_full().child(spacer()).child(button(p, "Clear", false).on_press(|st: &mut State| {
-                    st.found = None;
-                    st.open_audit = None;
-                })));
+            browse = browse.child(group(p, hits.iter().map(|f| found_row(p, st, f)).collect(), 54.0));
         }
     }
     page = page.child(browse);
@@ -1045,22 +1053,40 @@ fn skills_page(p: Palette, st: &State) -> El {
     page = page.child(install);
 
     // Installed
-    let installed = list(skills, &["installed"]);
-    let update_all = if installed.iter().any(|i| s(i, &["kind"]) == "source") {
-        busy_button(p, st, "update-all", "Update All", false).map_or_else(|| spinner(p, 16.0), |b| b.on_press(|st: &mut State| act_update(st, None)))
+    let filter = st.skill_filter.text.trim().to_lowercase();
+    let matches = |v: &Value| {
+        filter.is_empty()
+            || ["name", "description", "source", "server"].iter().any(|k| s(v, &[k]).to_lowercase().contains(&filter))
+    };
+    let all_installed = list(skills, &["installed"]);
+    let installed: Vec<&Value> = all_installed.iter().filter(|i| matches(i)).collect();
+    let available = st.checks.as_ref().map_or(0, |c| c.values().filter(|v| *v == "available").count());
+    let updates = if st.busy.contains("check") || st.busy.contains("update-all") {
+        spinner(p, 16.0)
+    } else if available > 0 {
+        button(p, &format!("Update {}", if available == 1 { "1 Skill".to_string() } else { format!("{available} Skills") }), true)
+            .on_press(|st: &mut State| act_update(st, None))
+    } else if all_installed.iter().any(|i| s(i, &["kind"]) == "source") {
+        let label = if st.checks.is_some() { "Up to Date · Check Again" } else { "Check for Updates" };
+        button(p, label, false).on_press(check_updates)
     } else {
         el()
     };
-    let mut inst = col().w_full().gap(10.0).child(section(p, "Installed", update_all));
-    if installed.is_empty() {
+    let mut inst = col().w_full().gap(10.0).child(section(p, "Installed", updates));
+    if all_installed.is_empty() {
         inst = inst.child(note(p, "No skills installed yet."));
     } else {
-        inst = inst.child(group(p, installed.iter().map(|i| installed_row(p, st, i)).collect(), 54.0));
+        inst = inst.child(field(p, &st.skill_filter, "skill-filter", &format!("Filter {} installed skills…", all_installed.len()), |st| &mut st.skill_filter, None));
+        if installed.is_empty() {
+            inst = inst.child(note(p, &format!("No installed skill matches \u{201c}{}\u{201d}.", st.skill_filter.text.trim())));
+        } else {
+            inst = inst.child(group(p, installed.iter().map(|i| installed_row(p, st, i)).collect(), 54.0));
+        }
     }
     page = page.child(inst);
 
     // From servers
-    let server_skills: Vec<&Value> = list(skills, &["skills"]).iter().filter(|k| s(k, &["source"]) == "server").collect();
+    let server_skills: Vec<&Value> = list(skills, &["skills"]).iter().filter(|k| s(k, &["source"]) == "server" && matches(k)).collect();
     if !server_skills.is_empty() {
         let rows: Vec<El> = server_skills
             .iter()
@@ -1141,6 +1167,19 @@ fn skills_page(p: Palette, st: &State) -> El {
     )
 }
 
+fn check_updates(st: &mut State) {
+    run(st, "check", args(&["skills", "check"]), |st, tx, r| match r {
+        Ok(v) => {
+            let checks: std::collections::BTreeMap<String, String> =
+                list(&v, &["results"]).iter().map(|r| (s(r, &["name"]).to_string(), s(r, &["status"]).to_string())).collect();
+            let n = checks.values().filter(|v| *v == "available").count();
+            st.checks = Some(checks);
+            toast(st, tx, if n == 0 { "Everything is up to date".to_string() } else { format!("{} with updates", plural(n as u64, "skill", "skills")) }, false);
+        }
+        Err(e) => toast(st, tx, e, true),
+    });
+}
+
 fn act_update(st: &mut State, name: Option<String>) {
     let (key, mut argv) = match &name {
         Some(n) => (format!("update-{n}"), args(&["skills", "update", n])),
@@ -1151,6 +1190,13 @@ fn act_update(st: &mut State, name: Option<String>) {
         Ok(v) => {
             let results = list(&v, &["results"]);
             let updated: Vec<&str> = results.iter().filter(|r| s(r, &["status"]) == "updated").map(|r| s(r, &["name"])).collect();
+            if let Some(checks) = st.checks.as_mut() {
+                for r in results {
+                    if matches!(s(r, &["status"]), "updated" | "unchanged") {
+                        checks.insert(s(r, &["name"]).to_string(), "unchanged".into());
+                    }
+                }
+            }
             let msg = if updated.is_empty() { "Everything is up to date".to_string() } else { format!("Updated {}", updated.join(", ")) };
             toast(st, tx, msg, false);
         }
@@ -1160,38 +1206,37 @@ fn act_update(st: &mut State, name: Option<String>) {
 
 fn installed_row(p: Palette, st: &State, i: &Value) -> El {
     let name = s(i, &["name"]).to_string();
-    let agents: Vec<&str> = list(i, &["agents"]).iter().filter_map(Value::as_str).collect();
-    let claude = agents.contains(&"claude-code");
-    let hub = agents.contains(&"hub");
     let kind = s(i, &["kind"]);
     let from = match kind {
         "source" => s(i, &["source"]).to_string(),
         "app" => "bundled with an app".to_string(),
         _ => "added by hand".to_string(),
     };
-    let agent_toggle = |label: &'static str, on: bool, flag: &'static str| {
-        let target = name.clone();
-        row()
-            .gap(6.0)
-            .center_y()
-            .child(text(label).font(font(11.5, 560.0)).color(p.secondary))
-            .child(switch(p, on).label(format!("{label} for {target}")).on_press(move |st: &mut State| {
-                let value = if on { "off" } else { "on" };
-                act(st, &format!("set-{target}-{flag}"), args(&["skills", "set", &target, &format!("--{flag}"), value]));
-            }))
-    };
-    let mut trailing = row().gap(12.0).center_y().child(agent_toggle("Claude Code", claude, "claude-code")).child(agent_toggle("Hub", hub, "hub"));
+    let mut trailing = row().gap(10.0).center_y();
+    let has_update = st.checks.as_ref().is_some_and(|c| c.get(&name).is_some_and(|v| v == "available"));
     if kind == "source" {
         let (up, rm) = (name.clone(), name.clone());
-        trailing = trailing
-            .child(match st.busy.contains(&format!("update-{name}")) {
+        if has_update {
+            trailing = trailing.child(match st.busy.contains(&format!("update-{name}")) {
                 true => spinner(p, 16.0),
-                false => glyph_button(p, format!("update-{name}"), &glyphs::IMPORT, format!("Update {name}")).on_press(move |st: &mut State| act_update(st, Some(up.clone()))),
-            })
-            .child(
-                glyph_button(p, format!("uninstall-{name}"), &glyphs::TRASH, format!("Uninstall {name}"))
-                    .on_press(move |st: &mut State| act(st, &format!("uninstall-{rm}"), args(&["skills", "remove", &rm, "-y"]))),
-            );
+                false => button(p, "Update", true).on_press(move |st: &mut State| act_update(st, Some(up.clone()))),
+            });
+        }
+        trailing = trailing.child(
+            glyph_button(p, format!("uninstall-{name}"), &glyphs::TRASH, format!("Uninstall {name}"))
+                .on_press(move |st: &mut State| act(st, &format!("uninstall-{rm}"), args(&["skills", "remove", &rm, "-y"]))),
+        );
+    }
+    if b(i, &["toggleable"]) {
+        let on = b(i, &["enabled"]);
+        let target = name.clone();
+        trailing = trailing.child(el().w(4.0)).child(
+            switch(p, on).key(format!("enable-skill-{name}")).label(format!("Turn {name} on or off")).on_press(move |st: &mut State| {
+                act(st, &format!("enable-skill-{target}"), args(&["skills", "set", &target, "--enabled", if on { "off" } else { "on" }]));
+            }),
+        );
+    } else {
+        trailing = trailing.child(text("In Claude Code's folder").font(font(11.0, 500.0)).color(p.tertiary));
     }
     row()
         .key(format!("installed-{name}"))
@@ -1490,6 +1535,8 @@ fn new_state(me: AppHandle<State>) -> State {
         found: None,
         audits: std::collections::BTreeMap::new(),
         open_audit: None,
+        skill_filter: TextEdit::new(""),
+        checks: None,
         source: TextEdit::new(""),
         preview: None,
         picked: BTreeSet::new(),

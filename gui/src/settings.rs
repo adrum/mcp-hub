@@ -354,6 +354,21 @@ fn agents(l: Look, st: &State) -> El {
             "Agents",
             vec![
                 form_row(l, "Claude Code", Some(&caption), control),
+                {
+                    let shared = b(&st.snap, &["skills", "shared"]);
+                    form_row(
+                        l,
+                        "Share installed skills with other agents",
+                        Some("The hub serves your skills over MCP to every agent it's connected to (Cursor, Codex, any MCP client). Claude Code reads its own skills folder either way."),
+                        if st.busy.contains("share") {
+                            spinner(p, 16.0)
+                        } else {
+                            switch(p, shared).label("Share installed skills with other agents").on_press(move |st: &mut State| {
+                                act(st, "share", args(&["skills", "share", if shared { "off" } else { "on" }]))
+                            })
+                        },
+                    )
+                },
                 form_row(
                     l,
                     "Any other MCP client",
