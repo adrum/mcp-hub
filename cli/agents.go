@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/austindrummond/mcp-hub/agents"
 	"github.com/austindrummond/mcp-hub/config"
 	"github.com/austindrummond/mcp-hub/protocol"
 )
@@ -122,105 +123,105 @@ func renderImport(w io.Writer, p *protocol.ImportPlan) {
 
 // MARK: agents
 
-func findClaude() string {
-	home := config.Home()
-	candidates := []string{filepath.Join(home, ".local/bin/claude"), filepath.Join(home, ".claude/local/claude")}
-	for _, d := range filepath.SplitList(os.Getenv("PATH")) {
-		candidates = append(candidates, filepath.Join(d, "claude"))
-	}
-	candidates = append(candidates, "/opt/homebrew/bin/claude", "/usr/local/bin/claude")
-	for _, c := range candidates {
-		if fi, err := os.Stat(c); err == nil && !fi.IsDir() {
-			return c
-		}
-	}
-	return ""
-}
-
 func (a *app) agentsCmd() *cobra.Command {
 	check := false
 	cmd := &cobra.Command{
 		Use:   "agents",
-		Short: "Show how to connect agents to the hub",
-		Long: "Show the command any stdio MCP client runs to use the hub, and whether Claude Code\n" +
-			"has it. --check asks Claude Code (`claude mcp get`), which can take a while.",
+		Short: "Connect agents to the hub and manage their own MCP servers",
+		Long: "Show the command any stdio MCP client runs to use the hub, and whether Claude Code and\n" +
+			"Codex have it. `agents servers` lists and changes the MCP servers they run themselves.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			rep := protocol.AgentsReport{Command: a.ShimCommand}
-			claude := protocol.AgentInfo{Name: "claude-code"}
-			if p := findClaude(); p != "" {
-				claude.Installed, claude.Path = true, p
-				if check {
-					ok := exec.Command(p, "mcp", "get", a.ServerName).Run() == nil
-					claude.Configured = &ok
+			rep := protocol.AgentsReport{Command: a.ShimCommand, Agents: []protocol.AgentInfo{}}
+			for _, ag := range agents.All() {
+				info := protocol.AgentInfo{Name: ag.ID(), Path: ag.CLI(), Installed: ag.CLI() != ""}
+				if info.Installed {
+					if r, err := a.agentReport(ag); err == nil {
+						on := r.HubAdded
+						info.Configured = &on
+					}
 				}
+				rep.Agents = append(rep.Agents, info)
 			}
-			rep.Agents = append(rep.Agents, claude)
+			_ = check
 			return a.print(rep, func(w io.Writer) {
 				words := make([]string, len(rep.Command))
 				for i, s := range rep.Command {
 					words[i] = config.Quote(s)
 				}
 				fmt.Fprintf(w, "Any stdio MCP client: run %s\n", strings.Join(words, " "))
-				switch {
-				case !claude.Installed:
-					fmt.Fprintln(w, "Claude Code: not found")
-				case claude.Configured == nil:
-					fmt.Fprintf(w, "Claude Code: found at %s (--check to see whether it has the hub)\n", config.Tilde(claude.Path))
-				case *claude.Configured:
-					fmt.Fprintln(w, "Claude Code: has the hub")
-				default:
-					fmt.Fprintf(w, "Claude Code: doesn't have the hub yet (`%s agents add claude-code`)\n", a.Use)
+				for _, info := range rep.Agents {
+					ag, _ := agents.Get(info.Name)
+					switch {
+					case !info.Installed:
+						fmt.Fprintf(w, "%s: not found\n", ag.Name())
+					case info.Configured != nil && *info.Configured:
+						fmt.Fprintf(w, "%s: has the hub\n", ag.Name())
+					default:
+						fmt.Fprintf(w, "%s: doesn't have the hub yet (`%s agents add %s`)\n", ag.Name(), a.Use, info.Name)
+					}
 				}
 			})
 		},
 	}
-	cmd.Flags().BoolVar(&check, "check", false, "ask each agent whether it has the hub")
+	cmd.Flags().BoolVar(&check, "check", false, "(kept for compatibility; agents are always checked)")
+	hubEntry := func() protocol.AgentServer {
+		return protocol.AgentServer{Name: a.ServerName, Transport: "stdio", Command: a.ShimCommand[0], Args: a.ShimCommand[1:]}
+	}
 	add := &cobra.Command{
-		Use:   "add claude-code",
-		Short: "Add the hub to Claude Code for all your projects (user scope)",
-		Long: "Run `claude mcp add --scope user` for the hub. This changes Claude Code's settings;\n" +
-			"remove the servers the hub now runs with the commands `import` prints.",
+		Use:   "add claude-code|codex",
+		Short: "Add the hub to an agent for all your projects (user scope)",
+		Long: "Add MCP Hub to the agent through its own CLI. Move the servers the hub now runs out of\n" +
+			"the agent with `agents servers move`.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if args[0] != "claude-code" && args[0] != "claude" {
-				return fmt.Errorf("only claude-code can be added automatically; for others, use the command `%s agents` prints", a.Use)
+			ag, err := agents.Get(args[0])
+			if err != nil {
+				return err
 			}
-			p := findClaude()
-			if p == "" {
-				return fmt.Errorf("Claude Code isn't installed")
+			if r, err := a.agentReport(ag); err == nil && r.HubAdded {
+				msg := ag.Name() + " already has the hub"
+				return a.print(protocol.Edited{Message: msg}, func(w io.Writer) { fmt.Fprintln(w, msg) })
 			}
-			argv := append([]string{"mcp", "add", "--scope", "user", a.ServerName, "--"}, a.ShimCommand...)
-			if out, err := exec.Command(p, argv...).CombinedOutput(); err != nil {
-				return fmt.Errorf("claude mcp add failed: %s", strings.TrimSpace(string(out)))
+			if _, err := agents.Backup(ag, a.backupDir()); err != nil {
+				return err
 			}
-			msg := "Added the hub to Claude Code for all your projects"
+			if err := ag.Add(hubEntry()); err != nil {
+				return err
+			}
+			msg := "Added the hub to " + ag.Name() + " for all your projects"
 			return a.print(protocol.Edited{Message: msg}, func(w io.Writer) { fmt.Fprintln(w, msg) })
 		},
 	}
 	remove := &cobra.Command{
-		Use:   "remove claude-code",
-		Short: "Take the hub out of Claude Code (user scope)",
-		Long:  "Run `claude mcp remove --scope user` for the hub. Your other Claude Code servers stay.",
+		Use:   "remove claude-code|codex",
+		Short: "Take the hub out of an agent (user scope)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if args[0] != "claude-code" && args[0] != "claude" {
-				return fmt.Errorf("only claude-code can be changed automatically")
+			ag, err := agents.Get(args[0])
+			if err != nil {
+				return err
 			}
-			p := findClaude()
-			if p == "" {
-				return fmt.Errorf("Claude Code isn't installed")
+			r, err := a.agentReport(ag)
+			if err != nil {
+				return err
 			}
-			msg := "Claude Code no longer uses the hub"
-			if exec.Command(p, "mcp", "get", a.ServerName).Run() != nil {
-				msg = "Claude Code didn't have the hub"
-			} else if out, err := exec.Command(p, "mcp", "remove", "--scope", "user", a.ServerName).CombinedOutput(); err != nil {
-				return fmt.Errorf("claude mcp remove failed: %s", strings.TrimSpace(string(out)))
+			msg := ag.Name() + " didn't have the hub"
+			for _, s := range r.Servers {
+				if s.IsHub {
+					if _, err := agents.Backup(ag, a.backupDir()); err != nil {
+						return err
+					}
+					if err := ag.Remove(s.Name); err != nil {
+						return err
+					}
+					msg = ag.Name() + " no longer uses the hub"
+				}
 			}
 			return a.print(protocol.Edited{Message: msg}, func(w io.Writer) { fmt.Fprintln(w, msg) })
 		},
 	}
-	cmd.AddCommand(add, remove)
+	cmd.AddCommand(add, remove, a.agentServersCmd())
 	return cmd
 }
 

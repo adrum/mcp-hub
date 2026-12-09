@@ -1,0 +1,296 @@
+// Package agents reads and changes the MCP servers agents (Claude Code,
+// Codex) are configured with, through their own CLIs (`claude mcp`,
+// `codex mcp`), so their config files are only ever written by them. A copy
+// of the config is kept before each change.
+package agents
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/austindrummond/mcp-hub/config"
+	"github.com/austindrummond/mcp-hub/protocol"
+)
+
+// IDs of the agents MCP Hub manages.
+const (
+	ClaudeCode = "claude-code"
+	Codex      = "codex"
+)
+
+// Server is one MCP server in an agent's config.
+type Server = protocol.AgentServer
+
+// Agent is an agent whose MCP servers MCP Hub can manage.
+type Agent interface {
+	ID() string
+	Name() string
+	// CLI is the agent's command-line tool, or "" when it isn't installed.
+	CLI() string
+	// ConfigFile is the config the agent's CLI writes (backed up first).
+	ConfigFile() string
+	List() ([]Server, error)
+	Add(Server) error
+	Remove(name string) error
+}
+
+// Get is the agent with this id.
+func Get(id string) (Agent, error) {
+	switch id {
+	case ClaudeCode, "claude":
+		return claudeCode{}, nil
+	case Codex:
+		return codex{}, nil
+	}
+	return nil, fmt.Errorf("unknown agent %q (claude-code or codex)", id)
+}
+
+// All agents MCP Hub knows.
+func All() []Agent { return []Agent{claudeCode{}, codex{}} }
+
+func find(name string, candidates ...string) string {
+	home := config.Home()
+	paths := append([]string{}, candidates...)
+	for _, d := range filepath.SplitList(os.Getenv("PATH")) {
+		paths = append(paths, filepath.Join(d, name))
+	}
+	paths = append(paths, filepath.Join(home, ".local/bin", name), "/opt/homebrew/bin/"+name, "/usr/local/bin/"+name)
+	for _, p := range paths {
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+			return p
+		}
+	}
+	return ""
+}
+
+func run(cli string, args ...string) (string, error) {
+	cmd := exec.Command(cli, args...)
+	cmd.Stdin = nil
+	out, err := cmd.CombinedOutput()
+	text := strings.TrimSpace(string(out))
+	if err != nil {
+		if text == "" {
+			text = err.Error()
+		}
+		return text, fmt.Errorf("%s %s failed: %s", filepath.Base(cli), strings.Join(args[:min(2, len(args))], " "), text)
+	}
+	return text, nil
+}
+
+// Backup copies an agent's config into dir (timestamped) before a change.
+func Backup(a Agent, dir string) (string, error) {
+	src := a.ConfigFile()
+	b, err := os.ReadFile(src)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	dest := filepath.Join(dir, fmt.Sprintf("%s-%s%s", a.ID(), time.Now().Format("20060102-150405"), filepath.Ext(src)))
+	return dest, os.WriteFile(dest, b, 0o600)
+}
+
+// Replace swaps a server's definition, putting the old one back if the new
+// one is refused.
+func Replace(a Agent, old, s Server) error {
+	if err := a.Remove(old.Name); err != nil {
+		return err
+	}
+	if err := a.Add(s); err != nil {
+		if rerr := a.Add(old); rerr != nil {
+			return fmt.Errorf("%v (and putting %s back failed: %v)", err, old.Name, rerr)
+		}
+		return err
+	}
+	return nil
+}
+
+func sortServers(list []Server) []Server {
+	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
+	return list
+}
+
+// MARK: Claude Code
+
+type claudeCode struct{}
+
+func (claudeCode) ID() string   { return ClaudeCode }
+func (claudeCode) Name() string { return "Claude Code" }
+func (claudeCode) CLI() string {
+	home := config.Home()
+	return find("claude", filepath.Join(home, ".local/bin/claude"), filepath.Join(home, ".claude/local/claude"))
+}
+func (claudeCode) ConfigFile() string { return filepath.Join(config.Home(), ".claude.json") }
+
+// List reads the user-scope servers from ~/.claude.json (fast: `claude mcp
+// list` health-checks every server).
+func (c claudeCode) List() ([]Server, error) {
+	b, err := os.ReadFile(c.ConfigFile())
+	if errors.Is(err, os.ErrNotExist) {
+		return []Server{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var doc struct {
+		MCPServers map[string]map[string]any `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		return nil, fmt.Errorf("%s isn't JSON: %v", config.Tilde(c.ConfigFile()), err)
+	}
+	out := []Server{}
+	for name, cfg := range doc.MCPServers {
+		s := Server{Name: name, Enabled: true, Scope: "user"}
+		s.Transport, _ = cfg["type"].(string)
+		if s.Transport == "" {
+			if _, ok := cfg["url"]; ok {
+				s.Transport = "http"
+			} else {
+				s.Transport = "stdio"
+			}
+		}
+		s.Command, _ = cfg["command"].(string)
+		s.URL, _ = cfg["url"].(string)
+		if args, ok := cfg["args"].([]any); ok {
+			for _, a := range args {
+				s.Args = append(s.Args, fmt.Sprint(a))
+			}
+		}
+		s.Env = strMap(cfg["env"])
+		s.Headers = strMap(cfg["headers"])
+		out = append(out, s)
+	}
+	return sortServers(out), nil
+}
+
+func strMap(v any) map[string]string {
+	m, ok := v.(map[string]any)
+	if !ok || len(m) == 0 {
+		return nil
+	}
+	out := map[string]string{}
+	for k, x := range m {
+		out[k] = fmt.Sprint(x)
+	}
+	return out
+}
+
+func (c claudeCode) Add(s Server) error {
+	cli := c.CLI()
+	if cli == "" {
+		return errors.New("Claude Code isn't installed")
+	}
+	def := map[string]any{"type": s.Transport}
+	switch s.Transport {
+	case "", "stdio":
+		def["type"] = "stdio"
+		def["command"] = s.Command
+		def["args"] = append([]string{}, s.Args...)
+		if len(s.Env) > 0 {
+			def["env"] = s.Env
+		}
+	default:
+		def["url"] = s.URL
+		if len(s.Headers) > 0 {
+			def["headers"] = s.Headers
+		}
+	}
+	b, _ := json.Marshal(def)
+	_, err := run(cli, "mcp", "add-json", "--scope", "user", s.Name, string(b))
+	return err
+}
+
+func (c claudeCode) Remove(name string) error {
+	cli := c.CLI()
+	if cli == "" {
+		return errors.New("Claude Code isn't installed")
+	}
+	_, err := run(cli, "mcp", "remove", "--scope", "user", name)
+	return err
+}
+
+// MARK: Codex
+
+type codex struct{}
+
+func (codex) ID() string         { return Codex }
+func (codex) Name() string       { return "Codex" }
+func (codex) CLI() string        { return find("codex") }
+func (codex) ConfigFile() string { return filepath.Join(config.Home(), ".codex", "config.toml") }
+
+func (c codex) List() ([]Server, error) {
+	cli := c.CLI()
+	if cli == "" {
+		return []Server{}, nil
+	}
+	out, err := exec.Command(cli, "mcp", "list", "--json").Output()
+	if err != nil {
+		return nil, fmt.Errorf("codex mcp list failed: %v", err)
+	}
+	var list []struct {
+		Name      string `json:"name"`
+		Enabled   bool   `json:"enabled"`
+		Transport struct {
+			Type    string            `json:"type"`
+			Command string            `json:"command"`
+			Args    []string          `json:"args"`
+			Env     map[string]string `json:"env"`
+			URL     string            `json:"url"`
+			Cwd     string            `json:"cwd"`
+		} `json:"transport"`
+	}
+	if err := json.Unmarshal(out, &list); err != nil {
+		return nil, fmt.Errorf("codex mcp list sent something unexpected: %v", err)
+	}
+	servers := []Server{}
+	for _, x := range list {
+		t := x.Transport.Type
+		if t == "streamable_http" {
+			t = "http"
+		}
+		servers = append(servers, Server{
+			Name: x.Name, Enabled: x.Enabled, Transport: t, Command: x.Transport.Command,
+			Args: x.Transport.Args, Env: x.Transport.Env, URL: x.Transport.URL, Cwd: x.Transport.Cwd, Scope: "user",
+		})
+	}
+	return sortServers(servers), nil
+}
+
+func (c codex) Add(s Server) error {
+	cli := c.CLI()
+	if cli == "" {
+		return errors.New("Codex isn't installed")
+	}
+	args := []string{"mcp", "add", s.Name}
+	if s.Transport == "http" || s.Transport == "sse" {
+		args = append(args, "--url", s.URL)
+	} else {
+		for _, k := range config.SortedKeys(s.Env) {
+			args = append(args, "--env", k+"="+s.Env[k])
+		}
+		args = append(args, "--", s.Command)
+		args = append(args, s.Args...)
+	}
+	_, err := run(cli, args...)
+	return err
+}
+
+func (c codex) Remove(name string) error {
+	cli := c.CLI()
+	if cli == "" {
+		return errors.New("Codex isn't installed")
+	}
+	_, err := run(cli, "mcp", "remove", name)
+	return err
+}

@@ -338,3 +338,41 @@ type SkillAudits struct {
 	ID     string       `json:"id"`
 	Audits []SkillAudit `json:"audits"`
 }
+
+// AgentServer is one MCP server in an agent's own config (Claude Code's,
+// Codex's).
+type AgentServer struct {
+	Name string `json:"name"`
+	// Transport: stdio, http or sse.
+	Transport string            `json:"transport"`
+	Command   string            `json:"command,omitempty"`
+	Args      []string          `json:"args,omitempty"`
+	Env       map[string]string `json:"env,omitempty"`
+	Cwd       string            `json:"cwd,omitempty"`
+	URL       string            `json:"url,omitempty"`
+	Headers   map[string]string `json:"headers,omitempty"`
+	Enabled   bool              `json:"enabled"`
+	Scope     string            `json:"scope,omitempty"`
+	// IsHub: this entry is MCP Hub itself.
+	IsHub bool `json:"isHub,omitempty"`
+	// InHub: the hub has a server by this name; SameAsHub: one that starts
+	// the same process (so the agent's copy is redundant).
+	InHub     bool `json:"inHub,omitempty"`
+	SameAsHub bool `json:"sameAsHub,omitempty"`
+	// Shareable is false for servers that can't be moved to the hub yet
+	// (remote ones, or ones with per-session state like porthole); Why says
+	// why.
+	Shareable bool   `json:"shareable"`
+	Why       string `json:"why,omitempty"`
+}
+
+// AgentServers is one agent's MCP servers.
+type AgentServers struct {
+	Agent     string        `json:"agent"`
+	Name      string        `json:"name"`
+	Installed bool          `json:"installed"`
+	Config    string        `json:"config"`
+	Servers   []AgentServer `json:"servers"`
+	// HubAdded: the agent has MCP Hub as a server.
+	HubAdded bool `json:"hubAdded"`
+}

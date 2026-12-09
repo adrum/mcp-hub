@@ -22,8 +22,9 @@ import (
 )
 
 var (
-	hubBin  string
-	fakeBin string
+	hubBin   string
+	fakeBin  string
+	agentBin string
 )
 
 const timeout = 20 * time.Second
@@ -35,7 +36,8 @@ func TestMain(m *testing.M) {
 	}
 	hubBin = filepath.Join(dir, "mcp-hub")
 	fakeBin = filepath.Join(dir, "mcp-hub-fake-server")
-	for _, b := range [][2]string{{hubBin, "../cmd/mcp-hub"}, {fakeBin, "./fakeserver"}} {
+	agentBin = filepath.Join(dir, "fake-agent")
+	for _, b := range [][2]string{{hubBin, "../cmd/mcp-hub"}, {fakeBin, "./fakeserver"}, {agentBin, "./fakeagent"}} {
 		args := []string{"build", "-o", b[0]}
 		if os.Getenv("MCP_HUB_TEST_RACE") != "" {
 			args = append(args, "-race")
@@ -78,7 +80,17 @@ func newEnv(t *testing.T) *env {
 	return e
 }
 
-func (e *env) home() string      { return filepath.Join(e.root, "home") }
+func (e *env) home() string { return filepath.Join(e.root, "home") }
+
+// fakeAgents puts stand-in claude and codex CLIs where the hub looks.
+func (e *env) fakeAgents() {
+	bin := filepath.Join(e.userHome(), ".local", "bin")
+	os.MkdirAll(bin, 0o755)
+	for _, n := range []string{"claude", "codex"} {
+		b, _ := os.ReadFile(agentBin)
+		os.WriteFile(filepath.Join(bin, n), b, 0o755)
+	}
+}
 func (e *env) userHome() string  { return filepath.Join(e.root, "user") }
 func (e *env) socketDir() string { return filepath.Join(e.root, "sock") }
 func (e *env) socket() string    { return filepath.Join(e.socketDir(), "hub.sock") }
@@ -92,13 +104,15 @@ func (e *env) cacheFile(name string) string {
 func (e *env) environ() []string {
 	var out []string
 	for _, kv := range os.Environ() {
-		if (!strings.HasPrefix(kv, "MCP_HUB_") || strings.HasPrefix(kv, "MCP_HUB_SKILLS_API=")) && !strings.HasPrefix(kv, "HOME=") {
+		if (!strings.HasPrefix(kv, "MCP_HUB_") || strings.HasPrefix(kv, "MCP_HUB_SKILLS_API=")) && !strings.HasPrefix(kv, "HOME=") && !strings.HasPrefix(kv, "PATH=") {
 			out = append(out, kv)
 		}
 	}
 	return append(out,
-		// A private home: skills commands write to ~/.agents and ~/.claude.
+		// A private home: skills commands write to ~/.agents and ~/.claude;
+		// agent commands find the fake claude and codex in ~/.local/bin.
 		"HOME="+e.userHome(),
+		"PATH="+filepath.Join(e.userHome(), ".local", "bin")+":/usr/bin:/bin:/usr/sbin:/sbin",
 		"MCP_HUB_HOME="+e.home(),
 		"MCP_HUB_SOCKET_DIR="+e.socketDir(),
 		"MCP_HUB_LOG_DIR="+filepath.Join(e.root, "logs"),
