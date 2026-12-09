@@ -259,12 +259,7 @@ func (a *app) daemonOptions(idle, prime time.Duration) daemon.Options {
 	home := a.skillsHome()
 	o.SkillsHome = &home
 	if a.LaunchAgentLabel != "" {
-		o.LaunchAgent = func() string {
-			if a.launchAgentInstalled() {
-				return "installed"
-			}
-			return "not installed"
-		}
+		o.LaunchAgent = a.launchAgentState
 	}
 	return o
 }

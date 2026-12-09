@@ -14,11 +14,11 @@ const (
 
 	// Config edits. The daemon applies them to the config file and reloads
 	// it at once; each answers with Edited.
-	MethodServerAdd      = "servers/add"      // {server: ServerConfig}
-	MethodServerUpdate   = "servers/update"   // {name, patch: ServerPatch}
-	MethodServerRemove   = "servers/remove"   // {name}
-	MethodServerEnable   = "servers/enable"   // {name, enabled}
-	MethodServerRestart  = "servers/restart"  // {name}
+	MethodServerAdd      = "servers/add"           // {server: ServerConfig}
+	MethodServerUpdate   = "servers/update"        // {name, patch: ServerPatch}
+	MethodServerRemove   = "servers/remove"        // {name}
+	MethodServerEnable   = "servers/enable"        // {name, enabled}
+	MethodServerRestart  = "servers/restart"       // {name}
 	MethodSkillFolderAdd = "skills/folders/add"    // {path}
 	MethodSkillFolderDel = "skills/folders/remove" // {path}
 	MethodSkillEnable    = "skills/enable"         // {skill, enabled}
@@ -29,21 +29,26 @@ const (
 
 // Status is the hub at a glance.
 type Status struct {
-	Running    bool   `json:"running"`
-	Version    string `json:"version,omitempty"`
-	Protocol   int    `json:"protocol,omitempty"`
-	PID        int    `json:"pid,omitempty"`
-	StartedAt  int64  `json:"startedAt,omitempty"`
-	Socket     string `json:"socket"`
-	Config     string `json:"config"`
-	Log        string `json:"log"`
-	Sessions   int    `json:"sessions"`
-	Servers    int    `json:"servers"`
-	Up         int    `json:"up"`
-	Tools      int    `json:"tools"`
-	Skills     int    `json:"skills"`
-	MemoryKiB  int64  `json:"memoryKiB"`
+	Running   bool   `json:"running"`
+	Version   string `json:"version,omitempty"`
+	Protocol  int    `json:"protocol,omitempty"`
+	PID       int    `json:"pid,omitempty"`
+	StartedAt int64  `json:"startedAt,omitempty"`
+	Socket    string `json:"socket"`
+	Config    string `json:"config"`
+	Log       string `json:"log"`
+	Sessions  int    `json:"sessions"`
+	Servers   int    `json:"servers"`
+	Up        int    `json:"up"`
+	Tools     int    `json:"tools"`
+	Skills    int    `json:"skills"`
+	MemoryKiB int64  `json:"memoryKiB"`
+	// LaunchAgent: installed, not installed, or unavailable (a test setup,
+	// or an app that runs the hub itself).
 	LaunchAgent string `json:"launchAgent,omitempty"`
+	// Custom is true when environment overrides point mcp-hub somewhere
+	// other than the real, per-user setup (a test or sandbox).
+	Custom bool `json:"custom,omitempty"`
 }
 
 // ServerConfig is one server as the config file holds it.
@@ -72,25 +77,25 @@ type ServerPatch struct {
 
 // ServerState is one registered server, live.
 type ServerState struct {
-	Name        string `json:"name"`
-	Command     string `json:"command"`
-	Enabled     bool   `json:"enabled"`
-	Mode        string `json:"mode"`
+	Name    string `json:"name"`
+	Command string `json:"command"`
+	Enabled bool   `json:"enabled"`
+	Mode    string `json:"mode"`
 	// State: disabled, stopped, starting, running, backoff or failed.
-	State       string `json:"state"`
-	PID         int    `json:"pid,omitempty"`
-	BackoffMs   int64  `json:"backoffMs,omitempty"`
-	MemoryKiB   int64  `json:"memoryKiB,omitempty"`
-	Sessions    int    `json:"sessions"`
-	InFlight    int    `json:"inFlight"`
-	LastCall    int64  `json:"lastCall,omitempty"`
-	Restarts    int    `json:"restarts"`
-	LastError   string `json:"lastError,omitempty"`
+	State     string `json:"state"`
+	PID       int    `json:"pid,omitempty"`
+	BackoffMs int64  `json:"backoffMs,omitempty"`
+	MemoryKiB int64  `json:"memoryKiB,omitempty"`
+	Sessions  int    `json:"sessions"`
+	InFlight  int    `json:"inFlight"`
+	LastCall  int64  `json:"lastCall,omitempty"`
+	Restarts  int    `json:"restarts"`
+	LastError string `json:"lastError,omitempty"`
 	// Tools is nil until the hub has learned the server's tools.
-	Tools       *int   `json:"tools"`
-	Skills      *int   `json:"skills,omitempty"`
-	Cached      bool   `json:"cached"`
-	IdleTimeoutSecs int `json:"idleTimeoutSecs"`
+	Tools           *int `json:"tools"`
+	Skills          *int `json:"skills,omitempty"`
+	Cached          bool `json:"cached"`
+	IdleTimeoutSecs int  `json:"idleTimeoutSecs"`
 }
 
 // Skipped is a config entry the hub won't run, and why.
@@ -171,7 +176,7 @@ type ImportRequest struct {
 
 // ImportItem is one server an import considered.
 type ImportItem struct {
-	Name    string   `json:"name"`
+	Name string `json:"name"`
 	// Action: add, unchanged, replace, conflict, remote or skipped.
 	Action  string   `json:"action"`
 	Command string   `json:"command,omitempty"`

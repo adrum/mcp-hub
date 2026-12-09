@@ -223,6 +223,18 @@ func (a *app) plistPath() string {
 	return filepath.Join(config.Home(), "Library", "LaunchAgents", a.LaunchAgentLabel+".plist")
 }
 
+// launchAgentState is installed, not installed, or unavailable (a test
+// setup, or an app that runs the hub itself, can't install it).
+func (a *app) launchAgentState() string {
+	switch {
+	case !config.IsDefault() || len(a.DaemonCommand) == 0:
+		return "unavailable"
+	case a.launchAgentInstalled():
+		return "installed"
+	}
+	return "not installed"
+}
+
 func (a *app) launchAgentInstalled() bool {
 	_, err := os.Stat(a.plistPath())
 	return err == nil
@@ -239,10 +251,10 @@ func (a *app) installCmd() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !config.IsDefault() {
-				return fmt.Errorf("unset MCP_HUB_HOME, MCP_HUB_SOCKET_DIR and MCP_HUB_CONFIG to install the LaunchAgent")
+				return fmt.Errorf("This is a test setup (MCP_HUB_HOME, MCP_HUB_SOCKET_DIR or MCP_HUB_CONFIG is set), so the LaunchAgent can't be installed")
 			}
 			if len(a.DaemonCommand) == 0 {
-				return fmt.Errorf("this build runs the hub itself; there's nothing to install")
+				return fmt.Errorf("This build runs the hub itself; there's nothing to install")
 			}
 			l := a.layout()
 			os.MkdirAll(filepath.Dir(l.LogFile), 0o700)

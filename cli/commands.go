@@ -43,15 +43,13 @@ func (a *app) snapshot(c *client.Client) protocol.Snapshot {
 		sv, err2 := c.Servers()
 		sk, err3 := c.Skills()
 		if err1 == nil && err2 == nil && err3 == nil {
+			st.Custom = !config.IsDefault()
 			return protocol.Snapshot{Status: st, Servers: sv, Skills: sk}
 		}
 	}
-	snap := protocol.Snapshot{Status: protocol.Status{Socket: l.Socket, Config: l.ConfigFile, Log: l.LogFile}}
+	snap := protocol.Snapshot{Status: protocol.Status{Socket: l.Socket, Config: l.ConfigFile, Log: l.LogFile, Custom: !config.IsDefault()}}
 	if a.LaunchAgentLabel != "" {
-		snap.Status.LaunchAgent = "not installed"
-		if a.launchAgentInstalled() {
-			snap.Status.LaunchAgent = "installed"
-		}
+		snap.Status.LaunchAgent = a.launchAgentState()
 	}
 	cfg, err := config.Load(l.ConfigFile)
 	if err != nil {

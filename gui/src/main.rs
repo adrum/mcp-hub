@@ -548,6 +548,14 @@ fn labeled(p: Palette, label: &str, child: El) -> El {
         .child(child)
 }
 
+/// A path under the home folder as ~/...
+fn tilde(path: &str) -> String {
+    match std::env::var("HOME") {
+        Ok(home) if !home.is_empty() && path.starts_with(&format!("{home}/")) => format!("~{}", &path[home.len()..]),
+        _ => path.to_string(),
+    }
+}
+
 fn ago(unix: u64) -> String {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     match now.saturating_sub(unix) {
@@ -1045,19 +1053,20 @@ fn setup_page(p: Palette, st: &State) -> El {
         "Not running. Agents start it when they need it.".to_string()
     };
     rows.push(setup_row(p, (&glyphs::HUB, 275.0, 0.1), "The hub", &hub_detail, hub_action));
-    rows.push(setup_row(
-        p,
-        (&glyphs::POWER, 150.0, 0.15),
-        "Keep the hub running",
-        if launch_agent { "Starts at login and restarts if it stops" } else { "Off: agents start it on demand" },
-        if st.busy.contains("launch-agent") {
-            spinner(p, 16.0)
-        } else {
+    let agent_state = s(status, &["launchAgent"]);
+    let (detail, trailing) = if agent_state == "unavailable" {
+        ("Not available in a test setup".to_string(), el())
+    } else if st.busy.contains("launch-agent") {
+        (String::new(), spinner(p, 16.0))
+    } else {
+        (
+            if launch_agent { "Starts at login and restarts if it stops" } else { "Off: agents start it on demand" }.to_string(),
             switch(p, launch_agent).label("Keep the hub running").on_press(move |st: &mut State| {
                 act(st, "launch-agent", args(&[if launch_agent { "uninstall" } else { "install" }]))
-            })
-        },
-    ));
+            }),
+        )
+    };
+    rows.push(setup_row(p, (&glyphs::POWER, 150.0, 0.15), "Keep the hub running", &detail, trailing));
     #[cfg(target_os = "macos")]
     if let Some(on) = st.login {
         rows.push(setup_row(
@@ -1160,9 +1169,8 @@ fn setup_page(p: Palette, st: &State) -> El {
     page = page.child(import);
 
     // Files
-    let config = s(status, &["config"]).to_string();
-    let log = s(status, &["log"]).to_string();
-    let (c2, l2) = (config.clone(), log.clone());
+    let (c2, l2) = (s(status, &["config"]).to_string(), s(status, &["log"]).to_string());
+    let (config, log) = (tilde(&c2), tilde(&l2));
     page.child(
         col().w_full().gap(10.0).child(section(p, "Files", el())).child(group(
             p,
@@ -1373,6 +1381,12 @@ fn view(st: &State, cx: &mut Cx<State>) -> El {
         );
     if let Some(t) = st.toast.as_ref().filter(|t| t.until > Instant::now()) {
         content = content.child(row().w_full().px(28.0).pb(16.0).child(spacer()).child(toast_view(p, t)).child(spacer()));
+    }
+    if b(&st.snap, &["status", "custom"]) {
+        content = content.child(row().w_full().px(28.0).pb(16.0).child(warning(
+            p,
+            "Test setup: MCP_HUB_HOME, MCP_HUB_SOCKET_DIR or MCP_HUB_CONFIG points mcp-hub away from your real config.",
+        )));
     }
     if cli::binary().is_none() {
         content = content.child(row().w_full().px(28.0).pb(16.0).child(warning(p, "Can't find the mcp-hub command. Put it on your PATH or next to this app.")));
