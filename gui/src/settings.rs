@@ -55,21 +55,146 @@ fn prefs_path() -> PathBuf {
     root.join("app.json")
 }
 
-/// Whether the window opens at launch (on unless turned off).
-pub fn show_at_launch() -> bool {
+fn prefs() -> serde_json::Map<String, Value> {
     std::fs::read_to_string(prefs_path())
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|v| v.get("showAtLaunch").and_then(Value::as_bool))
-        .unwrap_or(true)
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default()
 }
 
-fn save_show_at_launch(on: bool) -> Result<(), String> {
+/// Change one preference, keeping the others.
+fn save_pref(key: &str, value: Value) -> Result<(), String> {
     let path = prefs_path();
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    std::fs::write(&path, serde_json::json!({"showAtLaunch": on}).to_string()).map_err(|e| e.to_string())
+    let mut all = prefs();
+    all.insert(key.to_string(), value);
+    std::fs::write(&path, Value::Object(all).to_string()).map_err(|e| e.to_string())
+}
+
+/// Whether the window opens at launch (on unless turned off).
+pub fn show_at_launch() -> bool {
+    prefs().get("showAtLaunch").and_then(Value::as_bool).unwrap_or(true)
+}
+
+fn save_show_at_launch(on: bool) -> Result<(), String> {
+    save_pref("showAtLaunch", Value::Bool(on))
+}
+
+/// Where MCP Hub shows itself.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ShowIn {
+    Both,
+    MenuBar,
+    Dock,
+}
+
+impl ShowIn {
+    const ALL: [ShowIn; 3] = [ShowIn::Both, ShowIn::MenuBar, ShowIn::Dock];
+
+    fn id(self) -> &'static str {
+        match self {
+            ShowIn::Both => "both",
+            ShowIn::MenuBar => "menuBar",
+            ShowIn::Dock => "dock",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            ShowIn::Both => "Dock and menu bar",
+            ShowIn::MenuBar => "Menu bar only",
+            ShowIn::Dock => "Dock only",
+        }
+    }
+
+    pub fn menu_bar(self) -> bool {
+        self != ShowIn::Dock
+    }
+
+    pub fn dock(self) -> bool {
+        self != ShowIn::MenuBar
+    }
+}
+
+/// Where MCP Hub shows itself (the Dock and the menu bar unless changed).
+pub fn show_in() -> ShowIn {
+    let id = prefs().get("showIn").and_then(Value::as_str).unwrap_or_default().to_string();
+    ShowIn::ALL.into_iter().find(|m| m.id() == id).unwrap_or(ShowIn::Both)
+}
+
+/// A small picture of the menu bar and the Dock, with MCP Hub in the
+/// places this choice puts it.
+fn presence_picture(l: Look, mode: ShowIn, on: bool) -> El {
+    let p = l.p;
+    let mark = if on { p.accent } else { p.secondary };
+    let faint = p.ink.alpha(if p.dark { 0.18 } else { 0.12 });
+    let mut bar = row().w_full().h(9.0).px(5.0).gap(3.0).center_y().fill(p.ink.alpha(if p.dark { 0.10 } else { 0.06 }));
+    bar = bar.child(el().size(10.0, 3.0).radius(1.5).fill(faint)).child(spacer());
+    if mode.menu_bar() {
+        bar = bar.child(el().size(5.0, 5.0).radius(2.5).fill(mark));
+    }
+    bar = bar.child(el().size(5.0, 3.0).radius(1.5).fill(faint)).child(el().size(5.0, 3.0).radius(1.5).fill(faint));
+    let mut dock = row().h(12.0).px(3.0).gap(3.0).center_y().radius(4.0).fill(p.ink.alpha(if p.dark { 0.12 } else { 0.08 }));
+    for _ in 0..3 {
+        dock = dock.child(el().size(7.0, 7.0).radius(2.0).fill(faint));
+    }
+    if mode.dock() {
+        dock = dock.child(el().size(7.0, 7.0).radius(2.0).fill(mark));
+    }
+    col()
+        .w_full()
+        .h(58.0)
+        .radius(6.0)
+        .clip_rounded(6.0)
+        .fill(if p.dark { rune::color::hex("#1d1d1f").unwrap_or(Color::BLACK) } else { rune::color::hex("#e9e9ee").unwrap_or(Color::WHITE) })
+        .child(bar)
+        .child(spacer())
+        .child(row().w_full().pb(4.0).child(spacer()).child(dock).child(spacer()))
+}
+
+fn presence_choice(l: Look, current: ShowIn) -> El {
+    let p = l.p;
+    let mut choices = row().w_full().gap(10.0).equal_columns(ShowIn::ALL.len()).role("radiogroup").label("Show MCP Hub in");
+    for mode in ShowIn::ALL {
+        let on = current == mode;
+        choices = choices.child(
+            col()
+                .key(format!("show-in-{}", mode.id()))
+                .w_full()
+                .gap(6.0)
+                .items_center()
+                .role("radio")
+                .checked(on)
+                .label(mode.label())
+                .child(
+                    col()
+                        .w_full()
+                        .padding(3.0)
+                        .radius(9.0)
+                        .border(if on { 2.0 } else { 0.5 }, if on { p.accent } else { p.hairline })
+                        .child(presence_picture(l, mode, on)),
+                )
+                .child(text(mode.label()).font(font(11.5, if on { 600.0 } else { 450.0 })).color(if on { p.text } else { p.secondary }))
+                .on_press(move |st: &mut State| {
+                    st.show_in = mode;
+                    #[cfg(target_os = "macos")]
+                    super::status_item::set_presence(mode.menu_bar(), mode.dock());
+                    if let Err(e) = save_pref("showIn", Value::String(mode.id().into())) {
+                        st.toast_error(e);
+                    }
+                }),
+        );
+    }
+    col()
+        .w_full()
+        .px(12.0)
+        .py(10.0)
+        .gap(8.0)
+        .child(text("Show MCP Hub in").font(font(13.0, 450.0)).color(p.text))
+        .child(choices)
 }
 
 // MARK: layout
@@ -155,7 +280,11 @@ fn general(l: Look, st: &State) -> El {
     startup.push(form_row(
         l,
         "Open the MCP Hub window at launch",
-        Some("Otherwise MCP Hub waits in the menu bar until you click it."),
+        Some(if st.show_in.menu_bar() {
+            "Otherwise MCP Hub waits in the menu bar until you click it."
+        } else {
+            "Otherwise MCP Hub waits in the Dock until you click it."
+        }),
         switch(p, show).label("Open the window at launch").on_press(move |st: &mut State| {
             st.show_at_launch = !show;
             if let Err(e) = save_show_at_launch(!show) {
@@ -263,6 +392,7 @@ fn general(l: Look, st: &State) -> El {
     col()
         .w_full()
         .gap(20.0)
+        .child(section(l, "Appearance", vec![presence_choice(l, st.show_in)]))
         .child(section(l, "Startup", startup))
         .child(section(l, "Hub", hub))
         .child(section(

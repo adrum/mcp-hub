@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::{NSImage, NSStatusBar, NSStatusItem, NSVariableStatusItemLength};
+use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSImage, NSStatusBar, NSStatusItem, NSVariableStatusItemLength};
 use objc2_foundation::{NSData, NSSize, NSString};
 
 use crate::menu_icon::{self, State};
@@ -123,5 +123,28 @@ pub fn set_state(running: bool, servers: usize, sessions: usize) {
                 apply(item, mtm, running, servers, sessions);
             }
         });
+    });
+}
+
+/// Where the app shows itself: the menu bar icon, the Dock, or both. Hiding
+/// the Dock icon makes it an accessory app (no main menu either), so the
+/// app is brought forward again to keep its open windows in front.
+pub fn set_presence(menu_bar: bool, dock: bool) {
+    dispatch2::DispatchQueue::main().exec_async(move || {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        ITEM.with(|slot| {
+            if let Some(item) = slot.borrow().as_ref() {
+                item.setVisible(menu_bar);
+            }
+        });
+        let app = NSApplication::sharedApplication(mtm);
+        let policy = if dock { NSApplicationActivationPolicy::Regular } else { NSApplicationActivationPolicy::Accessory };
+        if app.activationPolicy() != policy {
+            app.setActivationPolicy(policy);
+            #[allow(deprecated)]
+            app.activateIgnoringOtherApps(true);
+        }
     });
 }

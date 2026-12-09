@@ -121,6 +121,7 @@ struct State {
     // Settings
     settings_tab: settings::Tab,
     show_at_launch: bool,
+    show_in: settings::ShowIn,
     confirm_uninstall: bool,
     agents: Option<Value>,
     login: Option<bool>,
@@ -1927,6 +1928,7 @@ fn new_state(me: AppHandle<State>) -> State {
         folder: TextEdit::new(""),
         settings_tab: settings::Tab::General,
         show_at_launch: settings::show_at_launch(),
+        show_in: settings::show_in(),
         confirm_uninstall: false,
         agents: None,
         agent_servers: None,
@@ -1989,12 +1991,17 @@ fn main() {
             open_window();
         }
     });
+    let show_in = settings::show_in();
+    #[cfg(target_os = "macos")]
+    if !show_in.menu_bar() {
+        status_item::set_presence(false, true);
+    }
     if settings::show_at_launch() {
         open_window();
     }
 
     // Rune's own arguments (--tree, --snap, --script) run the windows headless.
-    rune::run_windows_with_args(rune::RunOptions { accessory: false }, std::env::args().skip(1), move |_| {
+    rune::run_windows_with_args(rune::RunOptions { accessory: !show_in.dock() }, std::env::args().skip(1), move |_| {
         let windows: Vec<rune::AnyWindowSpec> = vec![
             WindowSpec::from_app("main", app)
                 .options(WindowOptions { visible: false, resizable: true, min_size: Some((780.0, 520.0)), ..WindowOptions::default() })
