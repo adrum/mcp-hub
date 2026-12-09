@@ -33,6 +33,15 @@ const SIDEBAR: f32 = 216.0;
 const TITLEBAR: f32 = 52.0;
 const TOAST_FOR: Duration = Duration::from_millis(4200);
 
+/// Which installed skills the list shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SkillView {
+    All,
+    Claude,
+    Agents,
+    Hub,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Servers,
@@ -81,6 +90,8 @@ struct State {
     open_audit: Option<String>,
     /// Filters installed and server skills.
     skill_filter: TextEdit,
+    skill_view: SkillView,
+    confirm_manage_all: bool,
     /// What `skills check` found, by name (available, unchanged, failed).
     checks: Option<std::collections::BTreeMap<String, String>>,
     source: TextEdit,
@@ -130,6 +141,49 @@ fn run(st: &mut State, key: &str, argv: Vec<String>, done: impl FnOnce(&mut Stat
             st.busy.remove(&key);
             done(st, tx, result);
         });
+        refresh(&me);
+    });
+}
+
+/// Read the servers and skills again now: an action can change files the
+/// hub doesn't report on (skill links, say), and the live feed would only
+/// catch up on its next tick.
+fn refresh(me: &AppHandle<State>) {
+    let skills = cli::run(&args(&["skills"]));
+    let servers = cli::run(&args(&["servers"]));
+    me.update(move |st, _| {
+        if st.snap.is_object() {
+            if let Ok(v) = skills {
+                st.snap["skills"] = v;
+            }
+            if let Ok(v) = servers {
+                st.snap["servers"] = v;
+            }
+        }
+    });
+}
+
+/// What a `skills manage` run did, for a toast.
+fn managed_message(v: &Value) -> (String, bool) {
+    let results = list(v, &["results"]);
+    let moved: Vec<&str> = results.iter().filter(|r| s(r, &["status"]) == "managed").map(|r| s(r, &["name"])).collect();
+    let failed: Vec<String> = results.iter().filter(|r| s(r, &["status"]) == "failed").map(|r| format!("{}: {}", s(r, &["name"]), s(r, &["error"]))).collect();
+    if !failed.is_empty() {
+        return (failed.join("; "), true);
+    }
+    match moved.len() {
+        1 => (format!("Moved {} into MCP Hub", moved[0]), false),
+        n => (format!("Moved {n} skills into MCP Hub"), false),
+    }
+}
+
+fn manage(st: &mut State, key: String, argv: Vec<String>) {
+    run(st, &key, argv, |st, tx, r| match r {
+        Ok(v) => {
+            let (msg, failed) = managed_message(&v);
+            toast(st, tx, msg, failed);
+        }
+        Err(e) => toast(st, tx, e, true),
     });
 }
 
@@ -997,7 +1051,7 @@ fn skills_page(p: Palette, st: &State) -> El {
     let mut install = col().w_full().gap(10.0).child(section(p, "Install from a source", el()));
     let find_btn = busy_button(p, st, "preview", "Find Skills", true).map_or_else(|| spinner(p, 16.0), |b| b.on_press_tx(find_skills));
     install = install
-        .child(note(p, "From a GitHub repo (owner/repo), any git URL, or a folder on this Mac. Skills install where npx skills puts them, for Claude Code, Codex and every agent through the hub."))
+        .child(note(p, "From a GitHub repo (owner/repo), any git URL, or a folder on this Mac. MCP Hub keeps the files and links them into ~/.claude/skills for Claude Code and ~/.agents/skills for Codex and npx skills; turn on Hub to serve one to every agent."))
         .child(
             row()
                 .w_full()
@@ -1059,7 +1113,14 @@ fn skills_page(p: Palette, st: &State) -> El {
             || ["name", "description", "source", "server"].iter().any(|k| s(v, &[k]).to_lowercase().contains(&filter))
     };
     let all_installed = list(skills, &["installed"]);
-    let installed: Vec<&Value> = all_installed.iter().filter(|i| matches(i)).collect();
+    let in_view = |v: SkillView, i: &Value| match v {
+        SkillView::All => true,
+        SkillView::Claude => !s(i, &["claude"]).is_empty(),
+        SkillView::Agents => !s(i, &["agentsFolder"]).is_empty(),
+        SkillView::Hub => b(i, &["hub"]),
+    };
+    let installed: Vec<&Value> = all_installed.iter().filter(|i| matches(i) && in_view(st.skill_view, i)).collect();
+    let unmanaged = all_installed.iter().filter(|i| !b(i, &["managed"]) && (s(i, &["claude"]) == "folder" || s(i, &["agentsFolder"]) == "folder")).count();
     let available = st.checks.as_ref().map_or(0, |c| c.values().filter(|v| *v == "available").count());
     let updates = if st.busy.contains("check") || st.busy.contains("update-all") {
         spinner(p, 16.0)
@@ -1076,9 +1137,51 @@ fn skills_page(p: Palette, st: &State) -> El {
     if all_installed.is_empty() {
         inst = inst.child(note(p, "No skills installed yet."));
     } else {
-        inst = inst.child(field(p, &st.skill_filter, "skill-filter", &format!("Filter {} installed skills…", all_installed.len()), |st| &mut st.skill_filter, None));
+        let views = [(SkillView::All, "All"), (SkillView::Claude, "Claude Code"), (SkillView::Agents, "Agents"), (SkillView::Hub, "Hub")];
+        let mut seg = row().padding(2.0).gap(2.0).radius(8.0).fill(p.ink.alpha(if p.dark { 0.08 } else { 0.05 })).role("tablist");
+        for (v, label) in views {
+            let on = st.skill_view == v;
+            let count = all_installed.iter().filter(|i| in_view(v, i)).count();
+            seg = seg.child(
+                row()
+                    .key(format!("skill-view-{label}"))
+                    .h(24.0)
+                    .px(10.0)
+                    .gap(5.0)
+                    .radius(6.0)
+                    .center()
+                    .fill(if on { p.group } else { Color::TRANSPARENT })
+                    .hover(p.ink.alpha(0.05))
+                    .role("tab")
+                    .checked(on)
+                    .label(label)
+                    .child(text(label).font(font(12.0, if on { 620.0 } else { 520.0 })).color(if on { p.text } else { p.secondary }))
+                    .child(text(count.to_string()).font(font(11.0, 560.0).features("tnum")).color(p.tertiary))
+                    .on_press(move |st: &mut State| st.skill_view = v),
+            );
+        }
+        let manage_all = if unmanaged == 0 {
+            el()
+        } else if st.busy.contains("manage-all") {
+            spinner(p, 16.0)
+        } else if st.confirm_manage_all {
+            row()
+                .gap(6.0)
+                .center_y()
+                .child(text(format!("Move {unmanaged} into MCP Hub and link them back?")).font(font(12.0, 500.0)).color(p.secondary))
+                .child(button(p, "Cancel", false).on_press(|st: &mut State| st.confirm_manage_all = false))
+                .child(button(p, "Manage All", true).on_press(|st: &mut State| {
+                    st.confirm_manage_all = false;
+                    manage(st, "manage-all".into(), args(&["skills", "manage", "--all", "-y"]));
+                }))
+        } else {
+            button(p, &format!("Manage {unmanaged} with MCP Hub…"), false).on_press(|st: &mut State| st.confirm_manage_all = true)
+        };
+        inst = inst
+            .child(row().w_full().gap(10.0).center_y().child(seg).child(spacer()).child(manage_all))
+            .child(field(p, &st.skill_filter, "skill-filter", &format!("Filter {} installed skills…", all_installed.len()), |st| &mut st.skill_filter, None));
         if installed.is_empty() {
-            inst = inst.child(note(p, &format!("No installed skill matches \u{201c}{}\u{201d}.", st.skill_filter.text.trim())));
+            inst = inst.child(note(p, "No installed skills match."));
         } else {
             inst = inst.child(group(p, installed.iter().map(|i| installed_row(p, st, i)).collect(), 54.0));
         }
@@ -1227,16 +1330,51 @@ fn installed_row(p: Palette, st: &State, i: &Value) -> El {
                 .on_press(move |st: &mut State| act(st, &format!("uninstall-{rm}"), args(&["skills", "remove", &rm, "-y"]))),
         );
     }
-    if b(i, &["toggleable"]) {
-        let on = b(i, &["enabled"]);
+    if b(i, &["managed"]) {
+        let pill = |label: &'static str, on: bool, flag: &'static str| {
+            let target = name.clone();
+            let key = format!("set-{name}-{flag}");
+            if st.busy.contains(&key) {
+                return spinner(p, 14.0);
+            }
+            row()
+                .key(key.clone())
+                .h(22.0)
+                .px(9.0)
+                .radius(11.0)
+                .center()
+                .fill(if on { p.accent } else { p.ink.alpha(if p.dark { 0.1 } else { 0.06 }) })
+                .hover(Color::WHITE.alpha(0.08))
+                .role("switch")
+                .checked(on)
+                .label(format!("{label} for {target}"))
+                .help(match flag {
+                    "claude-code" => "A link in ~/.claude/skills, for Claude Code",
+                    "agents" => "A link in ~/.agents/skills, for Codex and npx skills",
+                    _ => "Served over MCP to every agent connected to the hub",
+                })
+                .child(text(label).font(font(11.5, 600.0)).color(if on { Color::WHITE } else { p.secondary }))
+                .on_press(move |st: &mut State| {
+                    act(st, &key, args(&["skills", "set", &target, &format!("--{flag}"), if on { "off" } else { "on" }]));
+                })
+        };
+        trailing = trailing
+            .child(pill("Claude Code", !s(i, &["claude"]).is_empty(), "claude-code"))
+            .child(pill("Agents", !s(i, &["agentsFolder"]).is_empty(), "agents"))
+            .child(pill("Hub", b(i, &["hub"]), "hub"));
+    } else if s(i, &["claude"]) == "folder" || s(i, &["agentsFolder"]) == "folder" {
         let target = name.clone();
-        trailing = trailing.child(el().w(4.0)).child(
-            switch(p, on).key(format!("enable-skill-{name}")).label(format!("Turn {name} on or off")).on_press(move |st: &mut State| {
-                act(st, &format!("enable-skill-{target}"), args(&["skills", "set", &target, "--enabled", if on { "off" } else { "on" }]));
-            }),
+        let place = if s(i, &["agentsFolder"]) == "folder" { "~/.agents/skills" } else { "~/.claude/skills" };
+        trailing = trailing.child(text(format!("In {place}")).font(font(11.0, 500.0)).color(p.tertiary)).child(
+            match st.busy.contains(&format!("manage-{name}")) {
+                true => spinner(p, 16.0),
+                false => button(p, "Manage", false)
+                    .help("Move it into MCP Hub and leave a symlink, so you can choose where it goes")
+                    .on_press(move |st: &mut State| manage(st, format!("manage-{target}"), args(&["skills", "manage", &target, "-y"]))),
+            },
         );
     } else {
-        trailing = trailing.child(text("In Claude Code's folder").font(font(11.0, 500.0)).color(p.tertiary));
+        trailing = trailing.child(text("Linked from an app").font(font(11.0, 500.0)).color(p.tertiary));
     }
     row()
         .key(format!("installed-{name}"))
@@ -1536,6 +1674,8 @@ fn new_state(me: AppHandle<State>) -> State {
         audits: std::collections::BTreeMap::new(),
         open_audit: None,
         skill_filter: TextEdit::new(""),
+        skill_view: SkillView::All,
+        confirm_manage_all: false,
         checks: None,
         source: TextEdit::new(""),
         preview: None,
