@@ -93,7 +93,8 @@ struct State {
     skill_view: SkillView,
     confirm_manage_all: bool,
     /// What `skills check` found, by name (available, unchanged, failed).
-    checks: Option<std::collections::BTreeMap<String, String>>,
+    /// What `skills check` found, by name: each result (status, from, to).
+    checks: Option<std::collections::BTreeMap<String, Value>>,
     source: TextEdit,
     /// What `skills add --list` found in the source.
     preview: Option<Value>,
@@ -1121,7 +1122,7 @@ fn skills_page(p: Palette, st: &State) -> El {
     };
     let installed: Vec<&Value> = all_installed.iter().filter(|i| matches(i) && in_view(st.skill_view, i)).collect();
     let unmanaged = all_installed.iter().filter(|i| !b(i, &["managed"]) && (s(i, &["claude"]) == "folder" || s(i, &["agentsFolder"]) == "folder")).count();
-    let available = st.checks.as_ref().map_or(0, |c| c.values().filter(|v| *v == "available").count());
+    let available = st.checks.as_ref().map_or(0, |c| c.values().filter(|v| s(v, &["status"]) == "available").count());
     let updates = if st.busy.contains("check") || st.busy.contains("update-all") {
         spinner(p, 16.0)
     } else if available > 0 {
@@ -1160,25 +1161,44 @@ fn skills_page(p: Palette, st: &State) -> El {
                     .on_press(move |st: &mut State| st.skill_view = v),
             );
         }
-        let manage_all = if unmanaged == 0 {
+        let manage_all = if unmanaged == 0 || st.confirm_manage_all {
             el()
         } else if st.busy.contains("manage-all") {
             spinner(p, 16.0)
-        } else if st.confirm_manage_all {
-            row()
-                .gap(6.0)
-                .center_y()
-                .child(text(format!("Move {unmanaged} into MCP Hub and link them back?")).font(font(12.0, 500.0)).color(p.secondary))
-                .child(button(p, "Cancel", false).on_press(|st: &mut State| st.confirm_manage_all = false))
-                .child(button(p, "Manage All", true).on_press(|st: &mut State| {
-                    st.confirm_manage_all = false;
-                    manage(st, "manage-all".into(), args(&["skills", "manage", "--all", "-y"]));
-                }))
         } else {
             button(p, &format!("Manage {unmanaged} with MCP Hub…"), false).on_press(|st: &mut State| st.confirm_manage_all = true)
         };
+        inst = inst.child(row().w_full().gap(10.0).center_y().child(seg).child(spacer()).child(manage_all));
+        if st.confirm_manage_all && unmanaged > 0 {
+            inst = inst.child(
+                row()
+                    .key("confirm-manage-all")
+                    .w_full()
+                    .px(14.0)
+                    .py(10.0)
+                    .gap(10.0)
+                    .center_y()
+                    .radius(10.0)
+                    .fill(p.accent.alpha(if p.dark { 0.14 } else { 0.08 }))
+                    .border(0.5, p.accent.alpha(0.4))
+                    .child(
+                        text(format!(
+                            "Move {unmanaged} skills into MCP Hub? Each folder moves to MCP Hub's store and a symlink takes its place, so your agents see no change."
+                        ))
+                        .grow(1.0)
+                        .shrink()
+                        .wrap()
+                        .font(font(12.0, 500.0).lh(16.0))
+                        .color(p.text),
+                    )
+                    .child(button(p, "Cancel", false).on_press(|st: &mut State| st.confirm_manage_all = false))
+                    .child(button(p, "Manage All", true).on_press(|st: &mut State| {
+                        st.confirm_manage_all = false;
+                        manage(st, "manage-all".into(), args(&["skills", "manage", "--all", "-y"]));
+                    })),
+            );
+        }
         inst = inst
-            .child(row().w_full().gap(10.0).center_y().child(seg).child(spacer()).child(manage_all))
             .child(field(p, &st.skill_filter, "skill-filter", &format!("Filter {} installed skills…", all_installed.len()), |st| &mut st.skill_filter, None));
         if installed.is_empty() {
             inst = inst.child(note(p, "No installed skills match."));
@@ -1273,9 +1293,9 @@ fn skills_page(p: Palette, st: &State) -> El {
 fn check_updates(st: &mut State) {
     run(st, "check", args(&["skills", "check"]), |st, tx, r| match r {
         Ok(v) => {
-            let checks: std::collections::BTreeMap<String, String> =
-                list(&v, &["results"]).iter().map(|r| (s(r, &["name"]).to_string(), s(r, &["status"]).to_string())).collect();
-            let n = checks.values().filter(|v| *v == "available").count();
+            let checks: std::collections::BTreeMap<String, Value> =
+                list(&v, &["results"]).iter().map(|r| (s(r, &["name"]).to_string(), r.clone())).collect();
+            let n = checks.values().filter(|v| s(v, &["status"]) == "available").count();
             st.checks = Some(checks);
             toast(st, tx, if n == 0 { "Everything is up to date".to_string() } else { format!("{} with updates", plural(n as u64, "skill", "skills")) }, false);
         }
@@ -1296,7 +1316,9 @@ fn act_update(st: &mut State, name: Option<String>) {
             if let Some(checks) = st.checks.as_mut() {
                 for r in results {
                     if matches!(s(r, &["status"]), "updated" | "unchanged") {
-                        checks.insert(s(r, &["name"]).to_string(), "unchanged".into());
+                        let mut done = r.clone();
+                        done["status"] = Value::String("unchanged".into());
+                        checks.insert(s(r, &["name"]).to_string(), done);
                     }
                 }
             }
@@ -1305,6 +1327,72 @@ fn act_update(st: &mut State, name: Option<String>) {
         }
         Err(e) => toast(st, tx, e, true),
     });
+}
+
+/// How a skill reaches the agents the selected filter shows: through a
+/// symlink (and where it points), its own folder, or the hub.
+fn how(p: Palette, view: SkillView, i: &Value) -> El {
+    let (state, target) = match view {
+        SkillView::Claude => (s(i, &["claude"]), s(i, &["claudeTarget"])),
+        SkillView::Agents => (s(i, &["agentsFolder"]), s(i, &["agentsTarget"])),
+        SkillView::Hub => return chip(p, "Served by the hub", p.green),
+        SkillView::All => return el(),
+    };
+    let tag = match state {
+        "link" => row()
+            .h(18.0)
+            .px(7.0)
+            .gap(4.0)
+            .radius(9.0)
+            .center_y()
+            .fill(p.accent.alpha(if p.dark { 0.18 } else { 0.12 }))
+            .help(format!("A symlink to {target}"))
+            .child(icon(&glyphs::LINK, 11.0).color(p.accent))
+            .child(text(format!("Symlink → {target}")).font(font(10.5, 600.0)).color(p.accent).truncate()),
+        "folder" => row()
+            .h(18.0)
+            .px(7.0)
+            .gap(4.0)
+            .radius(9.0)
+            .center_y()
+            .fill(p.ink.alpha(if p.dark { 0.1 } else { 0.06 }))
+            .help("Its own folder, not a link")
+            .child(icon(&glyphs::FOLDER, 11.0).color(p.secondary))
+            .child(text("Folder").font(font(10.5, 600.0)).color(p.secondary)),
+        _ => return el(),
+    };
+    tag.shrink()
+}
+
+fn short(commit: &str) -> &str {
+    &commit[..commit.len().min(7)]
+}
+
+/// Where a skill came from, its version (as its SKILL.md declares it, or
+/// the commit it was installed from), when it was updated, and where it is.
+fn version_line(i: &Value, from: &str, path: &str) -> String {
+    let mut parts = vec![from.to_string()];
+    let version = s(i, &["version"]);
+    if !version.is_empty() {
+        parts.push(if version.starts_with('v') { version.to_string() } else { format!("v{version}") });
+    } else if !s(i, &["commit"]).is_empty() {
+        parts.push(short(s(i, &["commit"])).to_string());
+    }
+    if let Some(day) = s(i, &["updatedAt"]).get(..10) {
+        parts.push(format!("updated {day}"));
+    }
+    parts.push(tilde(path));
+    parts.join(" · ")
+}
+
+/// What an available update changes: commits when the source is git.
+fn update_line(c: &Value) -> String {
+    match (s(c, &["from"]), s(c, &["to"])) {
+        ("", "") => "Update available".to_string(),
+        ("", to) => format!("Update available: {}", short(to)),
+        (from, to) if from == to => "Update available (files changed)".to_string(),
+        (from, to) => format!("Update available: {} → {}", short(from), short(to)),
+    }
 }
 
 fn installed_row(p: Palette, st: &State, i: &Value) -> El {
@@ -1324,7 +1412,8 @@ fn installed_row(p: Palette, st: &State, i: &Value) -> El {
             }
         }),
     );
-    let has_update = st.checks.as_ref().is_some_and(|c| c.get(&name).is_some_and(|v| v == "available"));
+    let check = st.checks.as_ref().and_then(|c| c.get(&name)).filter(|v| s(v, &["status"]) == "available");
+    let has_update = check.is_some();
     if kind == "source" {
         let (up, rm) = (name.clone(), name.clone());
         if has_update {
@@ -1397,9 +1486,13 @@ fn installed_row(p: Palette, st: &State, i: &Value) -> El {
                 .grow(1.0)
                 .shrink()
                 .gap(2.0)
-                .child(text(name.clone()).font(font(13.0, 600.0)).color(p.text))
+                .child(row().gap(6.0).center_y().child(text(name.clone()).font(font(13.0, 600.0)).color(p.text)).child(how(p, st.skill_view, i)))
                 .child(text(s(i, &["description"]).to_string()).w_full().wrap().max_lines(2).font(font(11.5, 450.0).lh(15.0)).color(p.secondary))
-                .child(text(format!("{from} · {}", tilde(&path))).font(font(11.0, 450.0)).color(p.tertiary).truncate().help(path.clone())),
+                .child(text(version_line(i, &from, &path)).font(font(11.0, 450.0).features("tnum")).color(p.tertiary).truncate().help(path.clone()))
+                .child(match check {
+                    Some(c) => text(update_line(c)).font(font(11.0, 600.0).features("tnum")).color(p.accent),
+                    None => el(),
+                }),
         )
         .child(trailing)
 }

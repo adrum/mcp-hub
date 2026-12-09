@@ -131,6 +131,31 @@ type found struct {
 }
 
 // frontMatter reads a SKILL.md's name and description.
+// frontVersion is the version a SKILL.md declares, if any: a top-level
+// version, or metadata.version.
+func frontVersion(content string) string {
+	rest, ok := strings.CutPrefix(content, "---")
+	if !ok {
+		return ""
+	}
+	head, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(rest, "\r"), "\n"), "\n---")
+	var fm struct {
+		Version  any `yaml:"version"`
+		Metadata struct {
+			Version any `yaml:"version"`
+		} `yaml:"metadata"`
+	}
+	if yaml.Unmarshal([]byte(head), &fm) != nil {
+		return ""
+	}
+	for _, v := range []any{fm.Version, fm.Metadata.Version} {
+		if v != nil {
+			return strings.TrimSpace(fmt.Sprint(v))
+		}
+	}
+	return ""
+}
+
 func frontMatter(content string) (name, description string) {
 	rest, ok := strings.CutPrefix(content, "---")
 	if !ok {
@@ -363,6 +388,18 @@ func ensureLink(dir, name, target string) error {
 		return err
 	}
 	return os.Symlink(target, link)
+}
+
+// linkTarget is where dir/name points, absolute and with ~, or "".
+func linkTarget(dir, name string) string {
+	dest, err := os.Readlink(filepath.Join(dir, name))
+	if err != nil {
+		return ""
+	}
+	if !filepath.IsAbs(dest) {
+		dest = filepath.Join(dir, dest)
+	}
+	return config.Tilde(filepath.Clean(dest))
 }
 
 // dropLink removes dir/name when it's a symlink (to anything).
@@ -613,6 +650,7 @@ func List(h Home, served func(name string) bool, folderServed func(name string) 
 		m := protocol.InstalledSkill{Name: name, Kind: "local", Agents: []string{}}
 		m.Managed = h.managed(name)
 		m.Claude, m.AgentsLink = linkState(h.Claude, name), linkState(h.Canonical, name)
+		m.ClaudeTarget, m.AgentsTarget = linkTarget(h.Claude, name), linkTarget(h.Canonical, name)
 		switch {
 		case m.Managed:
 			m.Path = h.storePath(name)
@@ -636,6 +674,7 @@ func List(h Home, served func(name string) bool, folderServed func(name string) 
 		}
 		if data, err := os.ReadFile(filepath.Join(m.Path, "SKILL.md")); err == nil {
 			_, m.Description = frontMatter(string(data))
+			m.Version = frontVersion(string(data))
 		}
 		if le := l.entry(name); le != nil {
 			m.Kind, m.Source, m.SourceType = "source", str(le, "source"), str(le, "sourceType")
@@ -827,12 +866,13 @@ func refresh(h Home, names []string, apply bool) ([]protocol.SkillResult, error)
 			fail(n, src.Display+" no longer has it")
 			continue
 		}
+		from, to := str(e, "commit"), f.commit
 		if folderHash(s.dir) == folderHash(dest) {
-			results = append(results, protocol.SkillResult{Name: n, Status: "unchanged"})
+			results = append(results, protocol.SkillResult{Name: n, Status: "unchanged", From: from, To: to})
 			continue
 		}
 		if !apply {
-			results = append(results, protocol.SkillResult{Name: n, Status: "available"})
+			results = append(results, protocol.SkillResult{Name: n, Status: "available", From: from, To: to})
 			continue
 		}
 		if err := writeFolder(s.dir, dest); err != nil {
@@ -840,7 +880,7 @@ func refresh(h Home, names []string, apply bool) ([]protocol.SkillResult, error)
 			continue
 		}
 		record(l, n, src, f.commit, s.Path, dest)
-		results = append(results, protocol.SkillResult{Name: n, Status: "updated"})
+		results = append(results, protocol.SkillResult{Name: n, Status: "updated", From: from, To: to})
 	}
 	if !apply {
 		return results, nil

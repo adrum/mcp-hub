@@ -238,6 +238,10 @@ type InstalledSkill struct {
 	// ~/.agents/skills for it: "link", "folder" or "".
 	Claude     string `json:"claude"`
 	AgentsLink string `json:"agentsFolder"`
+	// ClaudeTarget and AgentsTarget are where a link points (with ~), when
+	// it's a link.
+	ClaudeTarget string `json:"claudeTarget,omitempty"`
+	AgentsTarget string `json:"agentsTarget,omitempty"`
 	// Hub: the hub serves it over MCP.
 	Hub bool `json:"hub"`
 	// Kind: "source" (installed from a source, updatable), "app" (a link to
@@ -246,8 +250,11 @@ type InstalledSkill struct {
 	Source     string `json:"source,omitempty"`
 	SourceType string `json:"sourceType,omitempty"`
 	Commit     string `json:"commit,omitempty"`
-	Path       string `json:"path"`
-	UpdatedAt  string `json:"updatedAt,omitempty"`
+	// Version is what the skill's SKILL.md declares (version or
+	// metadata.version), if anything; most skills have none.
+	Version   string `json:"version,omitempty"`
+	Path      string `json:"path"`
+	UpdatedAt string `json:"updatedAt,omitempty"`
 }
 
 // FoundSkill is a skill in a source, before it's installed.
@@ -267,6 +274,10 @@ type SkillResult struct {
 	// update), removed or failed.
 	Status string `json:"status"`
 	Error  string `json:"error,omitempty"`
+	// From and To are the installed commit and the source's (for a git
+	// source), when a check or update compared them.
+	From string `json:"from,omitempty"`
+	To   string `json:"to,omitempty"`
 }
 
 // SkillsAdded is an add's (or a preview's) outcome.

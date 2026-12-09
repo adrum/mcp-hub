@@ -142,8 +142,12 @@ func TestSkillsManagerInstallsUpdatesAndRemoves(t *testing.T) {
 	os.WriteFile(filepath.Join(repo, "skills/alpha/extra.md"), []byte("more\n"), 0o644)
 	git(t, repo, "add", ".")
 	git(t, repo, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "more")
-	if r := e.cli("skills", "check"); dig(r, "results", 0, "status") != "available" {
+	r := e.cli("skills", "check")
+	if dig(r, "results", 0, "status") != "available" {
 		t.Fatal(r)
+	}
+	if from, to := dig(r, "results", 0, "from"), dig(r, "results", 0, "to"); from == nil || to == nil || from == to {
+		t.Fatalf("commits: %v → %v", from, to)
 	}
 	if _, err := os.Stat(filepath.Join(e.store("alpha"), "extra.md")); err == nil {
 		t.Fatal("check installed the update")
