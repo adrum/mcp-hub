@@ -134,7 +134,7 @@ func (s *Session) close() {
 
 // initializeResult is the hub's initialize result. The skills extension is
 // declared (with directory reads) only when there's a skill source.
-func initializeResult(params map[string]any, instructions, version string, c *Catalog) map[string]any {
+func initializeResult(params map[string]any, instructions, name, version string, c *Catalog) map[string]any {
 	offerSkills, offerApps := c.SkillsEnabled, c.Apps
 	requested, _ := params["protocolVersion"].(string)
 	v := SupportedVersions[0]
@@ -163,7 +163,7 @@ func initializeResult(params map[string]any, instructions, version string, c *Ca
 	return map[string]any{
 		"protocolVersion": v,
 		"capabilities":    caps,
-		"serverInfo":      map[string]any{"name": "mcp-hub", "version": version},
+		"serverInfo":      map[string]any{"name": name, "version": version},
 		"instructions":    instructions,
 	}
 }
@@ -197,7 +197,7 @@ func (h *Hub) handle(s *Session, msg map[string]any) {
 			h.waitCatalog(h.opts.PrimeWait)
 			c := h.catalog()
 			s.skills.Store(c.SkillsEnabled)
-			s.send(protocol.Result(id, initializeResult(params, c.Instructions, h.opts.Version, c)))
+			s.send(protocol.Result(id, initializeResult(params, c.Instructions, h.opts.ServerName, h.opts.Version, c)))
 			s.initialized.Store(true)
 			h.changedSoon()
 		case "ping", "logging/setLevel":

@@ -71,14 +71,14 @@ func withResultType(m any) any {
 func (h *Hub) discoverResult() map[string]any {
 	h.waitCatalog(h.opts.PrimeWait)
 	c := h.catalog()
-	init := initializeResult(map[string]any{}, c.Instructions, h.opts.Version, c)
+	init := initializeResult(map[string]any{}, c.Instructions, h.opts.ServerName, h.opts.Version, c)
 	caps, _ := init["capabilities"].(map[string]any)
 	delete(caps, "tasks") // tasks moved to an extension in 2026-07-28
 	return map[string]any{
 		"supportedVersions": append([]any{ModernVersion}, toAny(SupportedVersions)...),
 		"capabilities":      caps,
 		"instructions":      c.Instructions,
-		"_meta":             map[string]any{metaServerInfo: map[string]any{"name": "mcp-hub", "version": h.opts.Version}},
+		"_meta":             map[string]any{metaServerInfo: map[string]any{"name": h.opts.ServerName, "version": h.opts.Version}},
 		"ttlMs":             0,
 		"cacheScope":        "private",
 	}

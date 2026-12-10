@@ -43,7 +43,7 @@ func hubClientCapabilities() map[string]any {
 }
 
 func (s *Server) clientInfo() map[string]any {
-	return map[string]any{"name": "mcp-hub", "version": s.hub.opts.Version}
+	return map[string]any{"name": s.hub.opts.ServerName, "version": s.hub.opts.Version}
 }
 
 // stamp adds the per-request _meta a modern server needs.
