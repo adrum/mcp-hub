@@ -8,7 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/austindrummond/mcp-hub/config"
+	"github.com/adrum/mcp-hub/config"
 )
 
 // Agents with no CLI for their MCP servers (Claude Desktop, Cursor, VS

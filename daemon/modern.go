@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/austindrummond/mcp-hub/protocol"
+	"github.com/adrum/mcp-hub/protocol"
 )
 
 // MCP 2026-07-28 is stateless: no initialize handshake, every request

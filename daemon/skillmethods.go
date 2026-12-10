@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/austindrummond/mcp-hub/protocol"
+	"github.com/adrum/mcp-hub/protocol"
 )
 
 // The Skills over MCP (SEP-2640) methods a session can call, answered as

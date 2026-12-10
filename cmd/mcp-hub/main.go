@@ -1,7 +1,7 @@
 // mcp-hub: one shared MCP server for every agent session on this Mac.
 package main
 
-import "github.com/austindrummond/mcp-hub/cli"
+import "github.com/adrum/mcp-hub/cli"
 
 // version is set at release time: -ldflags "-X main.version=1.2.3".
 var version = "0.2.0-dev"

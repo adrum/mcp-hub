@@ -19,7 +19,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/austindrummond/mcp-hub/protocol"
+	"github.com/adrum/mcp-hub/protocol"
 )
 
 // RegistryURL is skills.sh, or MCP_HUB_SKILLS_API (for tests).

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/austindrummond/mcp-hub/protocol"
+	"github.com/adrum/mcp-hub/protocol"
 )
 
 // Doc is the config document being edited: the file's JSON object, so keys

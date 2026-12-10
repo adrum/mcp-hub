@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/austindrummond/mcp-hub/protocol"
+	"github.com/adrum/mcp-hub/protocol"
 )
 
 // The config file:

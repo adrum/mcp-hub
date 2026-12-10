@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/austindrummond/mcp-hub/protocol"
+	"github.com/adrum/mcp-hub/protocol"
 )
 
 const replayID = "mcp-hub-relay-initialize"

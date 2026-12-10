@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/austindrummond/mcp-hub/protocol"
+	"github.com/adrum/mcp-hub/protocol"
 )
 
 // NotShareable are servers that misbehave when one process serves every

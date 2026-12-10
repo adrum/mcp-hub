@@ -13,8 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/austindrummond/mcp-hub/config"
-	"github.com/austindrummond/mcp-hub/protocol"
+	"github.com/adrum/mcp-hub/config"
+	"github.com/adrum/mcp-hub/protocol"
 )
 
 // A remote server, over MCP's Streamable HTTP transport. It stands in for a

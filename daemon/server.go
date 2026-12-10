@@ -15,9 +15,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/austindrummond/mcp-hub/config"
-	"github.com/austindrummond/mcp-hub/internal/proc"
-	"github.com/austindrummond/mcp-hub/protocol"
+	"github.com/adrum/mcp-hub/config"
+	"github.com/adrum/mcp-hub/internal/proc"
+	"github.com/adrum/mcp-hub/protocol"
 )
 
 // The supervisor for one configured server: starts it as a child over stdio

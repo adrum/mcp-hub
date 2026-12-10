@@ -17,8 +17,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/austindrummond/mcp-hub/config"
-	"github.com/austindrummond/mcp-hub/protocol"
+	"github.com/adrum/mcp-hub/config"
+	"github.com/adrum/mcp-hub/protocol"
 )
 
 // IDs of the agents MCP Hub manages.

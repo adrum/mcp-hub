@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/austindrummond/mcp-hub/protocol"
+	"github.com/adrum/mcp-hub/protocol"
 )
 
 // Sessions on MCP 2026-07-28 (see modern.go for servers): no initialize,

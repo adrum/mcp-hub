@@ -13,11 +13,11 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/austindrummond/mcp-hub/client"
-	"github.com/austindrummond/mcp-hub/config"
-	"github.com/austindrummond/mcp-hub/daemon"
-	"github.com/austindrummond/mcp-hub/protocol"
-	"github.com/austindrummond/mcp-hub/shim"
+	"github.com/adrum/mcp-hub/client"
+	"github.com/adrum/mcp-hub/config"
+	"github.com/adrum/mcp-hub/daemon"
+	"github.com/adrum/mcp-hub/protocol"
+	"github.com/adrum/mcp-hub/shim"
 )
 
 func (a *app) shim(l config.Layout) error {

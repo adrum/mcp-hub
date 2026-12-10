@@ -26,8 +26,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/austindrummond/mcp-hub/config"
-	"github.com/austindrummond/mcp-hub/protocol"
+	"github.com/adrum/mcp-hub/config"
+	"github.com/adrum/mcp-hub/protocol"
 )
 
 // Where a skill reaches agents.

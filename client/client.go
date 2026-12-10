@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/austindrummond/mcp-hub/protocol"
+	"github.com/adrum/mcp-hub/protocol"
 )
 
 // ErrNotRunning means no hub answers on the socket.

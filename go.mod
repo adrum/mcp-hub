@@ -1,4 +1,4 @@
-module github.com/austindrummond/mcp-hub
+module github.com/adrum/mcp-hub
 
 go 1.25.0
 

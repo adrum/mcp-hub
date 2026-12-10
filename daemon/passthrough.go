@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/austindrummond/mcp-hub/protocol"
+	"github.com/adrum/mcp-hub/protocol"
 )
 
 // Resources, prompts and completions pass through the hub. Prompts are

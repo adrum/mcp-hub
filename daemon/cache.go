@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/austindrummond/mcp-hub/config"
-	"github.com/austindrummond/mcp-hub/protocol"
+	"github.com/adrum/mcp-hub/config"
+	"github.com/adrum/mcp-hub/protocol"
 )
 
 // The tool cache: each server's tools/list result, serverInfo,

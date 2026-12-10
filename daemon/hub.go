@@ -20,10 +20,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/austindrummond/mcp-hub/config"
-	"github.com/austindrummond/mcp-hub/internal/proc"
-	"github.com/austindrummond/mcp-hub/protocol"
-	"github.com/austindrummond/mcp-hub/skills"
+	"github.com/adrum/mcp-hub/config"
+	"github.com/adrum/mcp-hub/internal/proc"
+	"github.com/adrum/mcp-hub/protocol"
+	"github.com/adrum/mcp-hub/skills"
 )
 
 // tick is how often the daemon checks the config, idle servers and skills.

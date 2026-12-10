@@ -12,9 +12,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/austindrummond/mcp-hub/config"
-	"github.com/austindrummond/mcp-hub/protocol"
-	"github.com/austindrummond/mcp-hub/skills"
+	"github.com/adrum/mcp-hub/config"
+	"github.com/adrum/mcp-hub/protocol"
+	"github.com/adrum/mcp-hub/skills"
 )
 
 // setServed has the hub serve a managed skill over MCP, or stop.

@@ -1,7 +1,7 @@
 package daemon
 
 import (
-	"github.com/austindrummond/mcp-hub/protocol"
+	"github.com/adrum/mcp-hub/protocol"
 )
 
 // Tasks (MCP 2025-11-25): a tools/call with a task answers at once with a

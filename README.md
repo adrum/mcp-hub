@@ -83,9 +83,9 @@ The CLI is a cobra command and the hub a Go package:
 
 ```go
 import (
-	"github.com/austindrummond/mcp-hub/cli"
-	"github.com/austindrummond/mcp-hub/config"
-	"github.com/austindrummond/mcp-hub/daemon"
+	"github.com/adrum/mcp-hub/cli"
+	"github.com/adrum/mcp-hub/config"
+	"github.com/adrum/mcp-hub/daemon"
 )
 
 rootCmd.AddCommand(cli.NewCommand(cli.Options{
