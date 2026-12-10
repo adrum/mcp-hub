@@ -317,7 +317,12 @@ func (s *Server) start(gen uint64) error {
 		"protocolVersion": childProtocol,
 		// No roots: a shared server has no single project. Sampling and
 		// elicitation go to the session whose call is running.
-		"capabilities": map[string]any{"sampling": map[string]any{}, "elicitation": map[string]any{}},
+		// MCP Apps is declared so servers offer their UI; clients that
+		// don't render it are shielded by the hub (see apps.go).
+		"capabilities": map[string]any{
+			"sampling": map[string]any{}, "elicitation": map[string]any{},
+			"extensions": map[string]any{AppsExtension: appsCapability()},
+		},
 		"clientInfo":   map[string]any{"name": "mcp-hub", "version": s.hub.opts.Version},
 	}, startTimeout)
 	if rerr != nil {

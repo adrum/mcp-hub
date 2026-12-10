@@ -13,8 +13,17 @@ import (
 // text, and the skills: the hub's own, then each server's under its own URI
 // prefix. Disabled skills are left out.
 type Catalog struct {
-	// Tools as sessions see them (renamed).
-	Tools []any
+	// Tools as sessions see them (renamed). ModelTools leaves out app-only
+	// tools, for clients that don't render MCP Apps.
+	Tools      []any
+	ModelTools []any
+	// AppOnly holds the exposed names of tools only an app may call.
+	AppOnly map[string]bool
+	// Originals maps a tool's own name to where it is, for an MCP App
+	// calling it by that name.
+	Originals map[string][]toolPair
+	// Apps is true when a server offers MCP Apps.
+	Apps bool
 	// Routes maps an exposed name to (server, original tool name).
 	Routes map[string]toolPair
 	// Instructions for initialize.
@@ -66,7 +75,9 @@ func buildCatalog(sources []catalogSource, local []map[string]any, disabled func
 		}
 	}
 	exposed := assignNames(pairs)
-	c := &Catalog{Tools: make([]any, 0, len(defs)), Routes: map[string]toolPair{}, Slugs: map[string]string{}, disabled: disabled}
+	c := &Catalog{Tools: make([]any, 0, len(defs)), ModelTools: make([]any, 0, len(defs)), Routes: map[string]toolPair{},
+		AppOnly: map[string]bool{}, Originals: map[string][]toolPair{}, Slugs: map[string]string{}, disabled: disabled}
+	uiURIs := map[string]string{}
 	for i, def := range defs {
 		renamed := make(map[string]any, len(def))
 		for k, v := range def {
@@ -74,7 +85,24 @@ func buildCatalog(sources []catalogSource, local []map[string]any, disabled func
 		}
 		renamed["name"] = exposed[i]
 		c.Tools = append(c.Tools, renamed)
+		if visibleTo(def, "model") {
+			c.ModelTools = append(c.ModelTools, renamed)
+		} else {
+			c.AppOnly[exposed[i]] = true
+		}
 		c.Routes[exposed[i]] = pairs[i]
+		c.Originals[pairs[i].tool] = append(c.Originals[pairs[i].tool], pairs[i])
+		if u := toolUI(def); u != "" {
+			c.Apps = true
+			if _, taken := uiURIs[u]; !taken {
+				uiURIs[u] = pairs[i].server
+			}
+		}
+	}
+	for _, s := range sources {
+		if declaresApps(s.entry.Capabilities) {
+			c.Apps = true
+		}
 	}
 	names := make([]string, len(sources))
 	for i, s := range sources {
@@ -103,6 +131,12 @@ func buildCatalog(sources []catalogSource, local []map[string]any, disabled func
 	}
 	c.Prompts, c.PromptRoutes = buildPrompts(sources)
 	c.resources, c.Resources, c.ResourceTemplates = buildResourceRoutes(sources)
+	// A tool's UI resource belongs to its server even when it isn't listed.
+	for u, server := range uiURIs {
+		if _, ok := c.resources.exact[u]; !ok {
+			c.resources.exact[u] = server
+		}
+	}
 	c.Instructions = instructions(sources)
 	return c
 }

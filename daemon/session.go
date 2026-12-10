@@ -42,6 +42,8 @@ type Session struct {
 	client      map[string]any
 	initialized atomic.Bool
 	skills      atomic.Bool
+	// apps: the client renders MCP Apps.
+	apps atomic.Bool
 	upstream    map[string]upstream
 	nextUp      atomic.Int64
 }
@@ -117,7 +119,7 @@ func (s *Session) close() {
 
 // initializeResult is the hub's initialize result. The skills extension is
 // declared (with directory reads) only when there's a skill source.
-func initializeResult(params map[string]any, instructions, version string, offerSkills bool) map[string]any {
+func initializeResult(params map[string]any, instructions, version string, offerSkills, offerApps bool) map[string]any {
 	requested, _ := params["protocolVersion"].(string)
 	v := SupportedVersions[0]
 	if slices.Contains(SupportedVersions, requested) {
@@ -129,8 +131,15 @@ func initializeResult(params map[string]any, instructions, version string, offer
 		"prompts":     map[string]any{"listChanged": true},
 		"completions": map[string]any{},
 	}
+	ext := map[string]any{}
 	if offerSkills {
-		caps["extensions"] = map[string]any{SkillsExtension: map[string]any{"directoryRead": true}}
+		ext[SkillsExtension] = map[string]any{"directoryRead": true}
+	}
+	if offerApps {
+		ext[AppsExtension] = map[string]any{}
+	}
+	if len(ext) > 0 {
+		caps["extensions"] = ext
 	}
 	return map[string]any{
 		"protocolVersion": v,
@@ -153,18 +162,25 @@ func (h *Hub) handle(s *Session, msg map[string]any) {
 		case "initialize":
 			s.mu.Lock()
 			s.client, _ = params["clientInfo"].(map[string]any)
+			clientCaps, _ := params["capabilities"].(map[string]any)
+			s.apps.Store(clientRendersApps(clientCaps))
 			s.mu.Unlock()
 			h.waitCatalog(h.opts.PrimeWait)
 			c := h.catalog()
 			s.skills.Store(c.SkillsEnabled)
-			s.send(protocol.Result(id, initializeResult(params, c.Instructions, h.opts.Version, c.SkillsEnabled)))
+			s.send(protocol.Result(id, initializeResult(params, c.Instructions, h.opts.Version, c.SkillsEnabled, c.Apps)))
 			s.initialized.Store(true)
 			h.changedSoon()
 		case "ping", "logging/setLevel":
 			s.send(protocol.Result(id, map[string]any{}))
 		case "tools/list":
 			h.waitCatalog(h.opts.PrimeWait)
-			s.send(protocol.Result(id, map[string]any{"tools": h.catalog().Tools}))
+			c := h.catalog()
+			if s.apps.Load() {
+				s.send(protocol.Result(id, map[string]any{"tools": c.Tools}))
+			} else {
+				s.send(protocol.Result(id, map[string]any{"tools": c.ModelTools}))
+			}
 		case "tools/call":
 			go h.callTool(s, id, params)
 		case "resources/read":
@@ -259,6 +275,27 @@ func (h *Hub) callTool(s *Session, id any, params map[string]any) {
 		// A server may still be reporting its tools.
 		h.waitCatalog(h.opts.PrimeWait)
 		route, ok = h.catalog().Routes[name]
+	}
+	c := h.catalog()
+	if ok && c.AppOnly[name] && !s.apps.Load() {
+		s.send(protocol.Error(id, protocol.InvalidParams, fmt.Sprintf("%s can only be called by its MCP App", name)))
+		return
+	}
+	if !ok && s.apps.Load() {
+		// An MCP App calls tools by its server's own names.
+		switch found := c.Originals[name]; len(found) {
+		case 0:
+		case 1:
+			route, ok = found[0], true
+		default:
+			servers := make([]string, len(found))
+			for i, f := range found {
+				servers[i] = f.server
+			}
+			s.send(protocol.Error(id, protocol.InvalidParams,
+				fmt.Sprintf("several servers have a tool named %q (%s); call it by its mcp-hub name", name, strings.Join(servers, ", "))))
+			return
+		}
 	}
 	if !ok {
 		// A server that couldn't start can't list its tools: say why.

@@ -22,6 +22,10 @@
 // fake://<name>/items/{id}, prompt greet (argument who). Tools
 // add_resource (adds arguments.uri, sends list_changed) and touch (sends
 // resources/updated for arguments.uri).
+//
+// --apps offers MCP Apps tools when the client declares the UI extension:
+// show_widget (UI ui://<name>/widget) and refresh_<name> (app-only), and
+// serves the widget's HTML.
 package main
 
 import (
@@ -48,6 +52,8 @@ type fake struct {
 	name     string
 	skillsOn bool
 	extras   bool
+	apps     bool
+	uiOn     bool
 	extraRes []string
 	subs     map[string]bool
 	dynamic  []string
@@ -208,6 +214,7 @@ func main() {
 	prefix := flag.String("skill-prefix", "skill://", "")
 	page := flag.Int("skills-page", 0, "")
 	extras := flag.Bool("resources", false, "")
+	apps := flag.Bool("apps", false, "")
 	spawnLog := flag.String("spawn-log", "", "")
 	flag.Parse()
 	if *spawnLog != "" {
@@ -218,7 +225,7 @@ func main() {
 	}
 	fmt.Fprintf(os.Stderr, "fake server %s up\n", *name)
 	f := &fake{name: *name, prefix: *prefix, page: *page, out: bufio.NewWriter(os.Stdout), tools: list(*tools), asks: map[string]chan map[string]any{}}
-	f.extras, f.subs = *extras, map[string]bool{}
+	f.extras, f.subs, f.apps = *extras, map[string]bool{}, *apps
 	if f.extras {
 		f.extraRes = []string{"fake://" + *name + "/readme"}
 	}
@@ -254,6 +261,12 @@ func (f *fake) handle(msg map[string]any, instructions string) {
 	uri, _ := params["uri"].(string)
 	switch {
 	case method == "initialize":
+		cc, _ := params["capabilities"].(map[string]any)
+		ext, _ := cc["extensions"].(map[string]any)
+		if ui, ok := ext["io.modelcontextprotocol/ui"].(map[string]any); ok && f.apps {
+			types, _ := ui["mimeTypes"].([]any)
+			f.uiOn = len(types) > 0 && types[0] == "text/html;profile=mcp-app"
+		}
 		caps := map[string]any{"tools": map[string]any{"listChanged": true}}
 		if f.extras {
 			caps["resources"] = map[string]any{"subscribe": true, "listChanged": true}
@@ -269,7 +282,17 @@ func (f *fake) handle(msg map[string]any, instructions string) {
 		}
 		result(r)
 	case method == "tools/list":
-		result(map[string]any{"tools": f.toolDefs()})
+		defs := f.toolDefs()
+		if f.uiOn {
+			defs = append(defs,
+				map[string]any{"name": "show_widget", "description": "shows a widget", "inputSchema": map[string]any{"type": "object"},
+					"_meta": map[string]any{"ui": map[string]any{"resourceUri": "ui://" + f.name + "/widget"}}},
+				map[string]any{"name": "refresh_" + f.name, "description": "app-only refresh", "inputSchema": map[string]any{"type": "object"},
+					"_meta": map[string]any{"ui": map[string]any{"resourceUri": "ui://" + f.name + "/widget", "visibility": []any{"app"}}}})
+		}
+		result(map[string]any{"tools": defs})
+	case method == "resources/read" && f.uiOn && strings.HasPrefix(uri, "ui://"):
+		result(map[string]any{"contents": []any{map[string]any{"uri": uri, "mimeType": "text/html;profile=mcp-app", "text": "<html>widget of " + f.name + "</html>"}}})
 	case method == "ping":
 		result(map[string]any{})
 	case method == "skills/list" && f.skillsOn:

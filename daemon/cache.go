@@ -20,7 +20,7 @@ import (
 
 // cacheVersion is bumped when the entry format changes; older entries are
 // refetched.
-const cacheVersion = 4
+const cacheVersion = 5
 
 // Entry is what a server told the hub about itself.
 type Entry struct {

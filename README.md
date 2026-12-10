@@ -111,6 +111,6 @@ cargo build --release -p mcp-hub-gui            # the Mac app (finds mcp-hub bes
 
 - `per-session` and `per-project` modes, and per-project tool filtering using the cwd the shim reports.
 - OAuth sign-in for remote servers (API-key headers work today).
-- MCP Apps and Tasks.
+- Tasks.
 - MCP spec 2026-07-28 (stateless requests) alongside today's handshake.
 - A signed app bundle with updates.
