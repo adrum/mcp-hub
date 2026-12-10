@@ -97,8 +97,28 @@ func Backup(a Agent, dir string) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
-	dest := filepath.Join(dir, fmt.Sprintf("%s-%s%s", a.ID(), time.Now().Format("20060102-150405"), filepath.Ext(src)))
-	return dest, os.WriteFile(dest, b, 0o600)
+	// Never overwrite an earlier copy: two changes in the same instant each
+	// keep the config as it was before them.
+	stamp := time.Now().Format("20060102-150405.000")
+	for n := 0; ; n++ {
+		name := fmt.Sprintf("%s-%s%s", a.ID(), stamp, filepath.Ext(src))
+		if n > 0 {
+			name = fmt.Sprintf("%s-%s-%d%s", a.ID(), stamp, n, filepath.Ext(src))
+		}
+		dest := filepath.Join(dir, name)
+		f, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		_, werr := f.Write(b)
+		if cerr := f.Close(); werr == nil {
+			werr = cerr
+		}
+		return dest, werr
+	}
 }
 
 // Replace swaps a server's definition, putting the old one back if the new
