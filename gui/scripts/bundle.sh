@@ -8,9 +8,13 @@
 #                                    there (when it's on)
 #
 # Environment:
-#   SIGN_IDENTITY   signing identity (default "-", ad hoc). A real identity also
-#                   turns on the hardened runtime and a secure timestamp, as
-#                   notarization requires.
+#   SIGN_IDENTITY   signing identity (default: the first Developer ID
+#                   Application identity in the keychain, else "-", ad hoc).
+#                   A real identity also turns on the hardened runtime and a
+#                   secure timestamp, as notarization requires, and gives the
+#                   app the Team ID macOS needs to show the LaunchAgent under
+#                   MCP Hub's name and icon in Login Items. SIGN_IDENTITY=-
+#                   forces an ad hoc signature.
 #   VERSION         CFBundleShortVersionString and the CLI's version
 #                   (default: the workspace's version)
 #   BUILD_NUMBER    CFBundleVersion (default 0)
@@ -27,7 +31,8 @@ esac
 
 version=${VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}
 build=${BUILD_NUMBER:-0}
-identity=${SIGN_IDENTITY:--}
+identity=${SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)}
+identity=${identity:--}
 
 go build -trimpath -ldflags "-s -w -X main.version=$version" -o "target/$profile/mcp-hub" ./cmd/mcp-hub
 cargo build $flag -p mcp-hub-gui
@@ -75,7 +80,7 @@ if [ "$identity" = "-" ]; then
 else
   sign() { codesign --force --sign "$identity" --options runtime --timestamp "$@"; }
 fi
-sign "$app/Contents/MacOS/mcp-hub"
+sign --identifier com.austindrummond.mcp-hub.cli "$app/Contents/MacOS/mcp-hub"
 sign "$app"
 codesign --verify --deep --strict "$app"
 echo "built $root/$app ($version, build $build)"
