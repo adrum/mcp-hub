@@ -50,6 +50,12 @@ type Options struct {
 	LaunchAgent func() string
 	// SkillsHome is where installed skills live (default skills.DefaultHome).
 	SkillsHome *skills.Home
+	// TakeOver: when a hub already answers on the socket, replace it rather
+	// than give up. The LaunchAgent's hub does this, so a hub a shim started
+	// while it was being installed hands over (it sees its socket replaced
+	// and stops; sessions reconnect) instead of the LaunchAgent failing
+	// over and over.
+	TakeOver bool
 }
 
 func (o Options) skillsHome() skills.Home {
@@ -155,7 +161,10 @@ func Run(ctx context.Context, opts Options) error {
 	if _, err := os.Lstat(l.Socket); err == nil {
 		if c, err := net.Dial("unix", l.Socket); err == nil {
 			c.Close()
-			return fmt.Errorf("a hub is already running on %s", l.Socket)
+			if !opts.TakeOver {
+				return fmt.Errorf("a hub is already running on %s", l.Socket)
+			}
+			logf("mcp-hub: taking %s over from the hub running there", l.Socket)
 		}
 		os.Remove(l.Socket)
 	}

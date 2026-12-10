@@ -229,6 +229,7 @@ func (a *app) runShim() error {
 
 func (a *app) daemonCmd() *cobra.Command {
 	idle := -1
+	takeOver := false
 	cmd := &cobra.Command{
 		Use:   "daemon",
 		Short: "Run the hub in the foreground (what the LaunchAgent and the shim start)",
@@ -248,10 +249,13 @@ func (a *app) daemonCmd() *cobra.Command {
 			}
 			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 			defer stop()
-			return daemon.Run(ctx, a.daemonOptions(exit, prime))
+			o := a.daemonOptions(exit, prime)
+			o.TakeOver = takeOver
+			return daemon.Run(ctx, o)
 		},
 	}
 	cmd.Flags().IntVar(&idle, "idle-exit", -1, "exit after this many seconds with no sessions (0: never)")
+	cmd.Flags().BoolVar(&takeOver, "take-over", false, "replace a hub already running on the socket (what the LaunchAgent runs)")
 	return cmd
 }
 

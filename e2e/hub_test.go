@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -421,4 +423,38 @@ func TestLegacyConfigMovesIntoPlace(t *testing.T) {
 	if _, err := os.Stat(legacy); err == nil {
 		t.Fatal("legacy file left behind")
 	}
+}
+
+// A hub started with --take-over (the LaunchAgent's) replaces one already
+// running; that one stops, and a connected shim carries on with the new hub.
+func TestTakeOverReplacesARunningHub(t *testing.T) {
+	e := newEnv(t)
+	e.writeConfig(e.fake("alpha", []string{"echo"}))
+	e.startDaemon()
+	s := e.shim()
+	s.initialize()
+	if got := text(t, s.call("alpha_echo", map[string]any{"text": "one"})); got != "one" {
+		t.Fatal(got)
+	}
+	plain := exec.Command(hubBin, "daemon")
+	plain.Env = e.environ()
+	if out, err := plain.CombinedOutput(); err == nil || !strings.Contains(string(out), "already running") {
+		t.Fatalf("a second hub without --take-over: %v %s", err, out)
+	}
+	second := exec.Command(hubBin, "daemon", "--take-over")
+	second.Env = e.environ()
+	if err := second.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { second.Process.Signal(syscall.SIGTERM); second.Wait() }()
+	select {
+	case <-e.done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first hub didn't stop")
+	}
+	e.daemon = nil
+	waitFor(t, "the shim to carry on", func() bool {
+		r := s.call("alpha_echo", map[string]any{"text": "two"})
+		return !isError(r) && text(t, r) == "two"
+	})
 }

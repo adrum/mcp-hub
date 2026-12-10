@@ -303,7 +303,7 @@ func (a *app) installCmd() *cobra.Command {
 			l := a.layout()
 			os.MkdirAll(filepath.Dir(l.LogFile), 0o700)
 			var progArgs strings.Builder
-			for _, s := range a.DaemonCommand {
+			for _, s := range append(append([]string{}, a.DaemonCommand...), "--take-over") {
 				fmt.Fprintf(&progArgs, "<string>%s</string>", xmlEscape(s))
 			}
 			plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
