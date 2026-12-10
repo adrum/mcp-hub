@@ -401,13 +401,13 @@ fn general(l: Look, st: &State) -> El {
             vec![form_row(
                 l,
                 "Uninstall MCP Hub",
-                Some("Stops the hub, removes its LaunchAgent and takes it out of Claude Code, then moves the app to the Trash and quits. Your config and installed skills stay."),
+                Some("Stops the hub, removes its LaunchAgent and takes it out of your agents, then moves the app to the Trash and quits. Your config and installed skills stay."),
                 uninstall,
             )],
         ))
 }
 
-/// Stop the hub, remove the LaunchAgent and the Claude Code entry, then
+/// Stop the hub, remove the LaunchAgent and the hub's entry in every agent, then
 /// move this app to the Trash and quit.
 fn uninstall(st: &mut State) {
     st.confirm_uninstall = false;
@@ -417,7 +417,16 @@ fn uninstall(st: &mut State) {
     let me = st.me.clone();
     thread::spawn(move || {
         let mut errors = Vec::new();
-        for step in [&["uninstall"][..], &["stop"], &["agents", "remove", "claude-code"]] {
+        let steps: [&[&str]; 7] = [
+            &["uninstall"],
+            &["stop"],
+            &["agents", "remove", "claude-code"],
+            &["agents", "remove", "codex"],
+            &["agents", "remove", "claude-desktop"],
+            &["agents", "remove", "cursor"],
+            &["agents", "remove", "vscode"],
+        ];
+        for step in steps {
             let argv: Vec<String> = step.iter().map(|s| s.to_string()).collect();
             if let Err(e) = cli::run(&argv)
                 && !e.contains("isn't installed")
@@ -681,6 +690,10 @@ fn agent_section(l: Look, st: &State, rep: &Value) -> El {
     if !b(rep, &["installed"]) {
         return section(l, &name, vec![form_row(l, &format!("{name} isn't installed"), None, el())]);
     }
+    if !s(rep, &["error"]).is_empty() {
+        let why = format!("{}", s(rep, &["error"]));
+        return section(l, &name, vec![form_row(l, &format!("Can't read {name}'s servers"), Some(&why), el())]);
+    }
     let added = b(rep, &["hubAdded"]);
     let hub_key = format!("hub-{id}");
     let hub_control = if st.busy.contains(&hub_key) {
@@ -735,7 +748,11 @@ fn agent_section(l: Look, st: &State, rep: &Value) -> El {
         ));
     }
     col().w_full().gap(6.0).child(section(l, &name, rows)).child(
-        text(format!("{name}'s servers are changed with its own CLI; {} is backed up before each change.", s(rep, &["config"])))
+        text(match id.as_str() {
+            "claude-code" | "codex" => format!("{name}'s servers are changed with its own CLI; {} is backed up before each change.", s(rep, &["config"])),
+            "claude-desktop" => format!("Changes are made in {}, backed up first. Quit and reopen Claude Desktop to load them.", s(rep, &["config"])),
+            _ => format!("Changes are made in {}, backed up first; its other settings are kept.", s(rep, &["config"])),
+        })
             .w_full()
             .wrap()
             .pl(2.0)
