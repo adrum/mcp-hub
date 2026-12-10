@@ -43,9 +43,9 @@ type Session struct {
 	initialized atomic.Bool
 	skills      atomic.Bool
 	// apps: the client renders MCP Apps.
-	apps atomic.Bool
-	upstream    map[string]upstream
-	nextUp      atomic.Int64
+	apps     atomic.Bool
+	upstream map[string]upstream
+	nextUp   atomic.Int64
 }
 
 func (s *Session) send(m any) { s.out.Write(m) }

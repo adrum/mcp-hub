@@ -323,7 +323,7 @@ func (s *Server) start(gen uint64) error {
 			"sampling": map[string]any{}, "elicitation": map[string]any{},
 			"extensions": map[string]any{AppsExtension: appsCapability()},
 		},
-		"clientInfo":   map[string]any{"name": "mcp-hub", "version": s.hub.opts.Version},
+		"clientInfo": map[string]any{"name": "mcp-hub", "version": s.hub.opts.Version},
 	}, startTimeout)
 	if rerr != nil {
 		return errors.New(rerr.Message)
