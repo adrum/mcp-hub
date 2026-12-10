@@ -72,8 +72,10 @@ type rpcResult struct {
 }
 
 type pending struct {
-	// A session's tools/call.
+	// A session's request (tools/call, or a task request): the reply goes
+	// straight back to it.
 	call    bool
+	method  string
 	session int64
 	origID  any
 	token   string
@@ -644,6 +646,18 @@ func (s *Server) send(gen uint64, msg any) error {
 // call runs a session's tools/call for tool. The reply reaches the session
 // asynchronously; an error here means it was never sent.
 func (s *Server) call(session *Session, origID any, tool string, params map[string]any) error {
+	p := map[string]any{}
+	for k, v := range params {
+		p[k] = v
+	}
+	p["name"] = tool
+	return s.forward(session, origID, "tools/call", p)
+}
+
+// forward sends a session's request to the server under an id of the
+// hub's; the reply (however long it takes) goes back to the session, and
+// requests the server makes meanwhile (elicitation, sampling) go to it.
+func (s *Server) forward(session *Session, origID any, method string, params map[string]any) error {
 	for range 3 {
 		if err := s.ensureRunning(); err != nil {
 			return err
@@ -660,7 +674,6 @@ func (s *Server) call(session *Session, origID any, tool string, params map[stri
 		for k, v := range params {
 			p[k] = v
 		}
-		p["name"] = tool
 		token := ""
 		if meta, ok := p["_meta"].(map[string]any); ok && meta["progressToken"] != nil {
 			token = fmt.Sprintf("mcp-hub-%d", id)
@@ -672,13 +685,13 @@ func (s *Server) call(session *Session, origID any, tool string, params map[stri
 			m["progressToken"] = token
 			p["_meta"] = m
 		}
-		s.pending[id] = &pending{call: true, session: session.ID, origID: origID, token: token}
+		s.pending[id] = &pending{call: true, method: method, session: session.ID, origID: origID, token: token}
 		s.lastUsed = time.Now()
 		s.lastCall = nowSecs()
 		s.users[session.ID] = true
 		s.mu.Unlock()
 		s.hub.changedSoon()
-		if err := s.send(gen, protocol.Request(id, "tools/call", p)); err != nil {
+		if err := s.send(gen, protocol.Request(id, method, p)); err != nil {
 			s.mu.Lock()
 			pd, ok := s.pending[id]
 			if ok {
@@ -814,6 +827,14 @@ func (s *Server) onMessage(gen uint64, msg map[string]any) {
 			// Cancelled, or its session left.
 		case p.call:
 			s.hub.changedSoon()
+			if p.method == "tools/call" {
+				// A task-augmented call answers with the task it created.
+				r, _ := msg["result"].(map[string]any)
+				task, _ := r["task"].(map[string]any)
+				if id, ok := task["taskId"].(string); ok {
+					s.hub.recordTask(id, s.Name, p.session)
+				}
+			}
 			msg["id"] = p.origID
 			if sess := s.hub.session(p.session); sess != nil {
 				sess.send(msg)
@@ -854,6 +875,10 @@ func (s *Server) onMessage(gen uint64, msg map[string]any) {
 			go s.refreshExtras(gen, "resources")
 		case "notifications/prompts/list_changed":
 			go s.refreshExtras(gen, "prompts")
+		case "notifications/tasks/status":
+			if id, ok := params["taskId"].(string); ok {
+				s.hub.taskStatus(s.Name, id, msg)
+			}
 		case "notifications/resources/updated":
 			if uri, ok := params["uri"].(string); ok {
 				s.hub.resourceUpdated(s.Name, uri, msg)

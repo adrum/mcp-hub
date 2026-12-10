@@ -90,6 +90,9 @@ type Hub struct {
 	// Resource subscriptions: which sessions want updates for a URI.
 	resMu   sync.Mutex
 	resSubs map[resourceKey]map[int64]bool
+	// Tasks sessions created, by task id.
+	taskMu sync.Mutex
+	tasks  map[string]taskOwner
 
 	subMu   sync.Mutex
 	subs    map[*protocol.Conn]bool
@@ -176,7 +179,7 @@ func Run(ctx context.Context, opts Options) error {
 	inode := socketInode(l.Socket)
 	h := &Hub{
 		opts: opts, startedAt: nowSecs(), servers: map[string]*Server{}, cfg: &config.Config{},
-		sessionMap: map[int64]*Session{}, resSubs: map[resourceKey]map[int64]bool{}, catChanged: make(chan struct{}), lastActive: time.Now(),
+		sessionMap: map[int64]*Session{}, resSubs: map[resourceKey]map[int64]bool{}, tasks: map[string]taskOwner{}, catChanged: make(chan struct{}), lastActive: time.Now(),
 		local: &LocalSkills{Skills: map[string]*LocalSkill{}}, subs: map[*protocol.Conn]bool{},
 	}
 	h.cat = buildCatalog(nil, nil, h.skillDisabled)
@@ -614,6 +617,7 @@ func (h *Hub) serveSession(c *protocol.Conn, ctx map[string]any) {
 		srv.forgetSession(s.ID)
 	}
 	h.dropSubscriptions(s.ID)
+	h.dropTasks(s.ID)
 	s.close()
 	info := s.info()
 	logf("mcp-hub: session %d ended (cwd %s)", s.ID, info.Cwd)

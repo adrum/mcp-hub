@@ -26,6 +26,12 @@
 // --apps offers MCP Apps tools when the client declares the UI extension:
 // show_widget (UI ui://<name>/widget) and refresh_<name> (app-only), and
 // serves the widget's HTML.
+//
+// --tasks declares tasks for tool calls. A tools/call with a task answers
+// with task-<n>; the tool runs as before (sleep honors ms) and the task
+// completes with its result, sending notifications/tasks/status. Tool
+// ask_task asks the requestor (elicitation/create) once tasks/result is
+// waiting, and completes with the answer.
 package main
 
 import (
@@ -53,6 +59,10 @@ type fake struct {
 	skillsOn bool
 	extras   bool
 	apps     bool
+	tasksOn  bool
+	claim    bool
+	nextTask int
+	taskMap  map[string]*fakeTask
 	uiOn     bool
 	extraRes []string
 	subs     map[string]bool
@@ -190,7 +200,11 @@ func (f *fake) toolDefs() []any {
 	defer f.mu.Unlock()
 	var out []any
 	for _, t := range f.tools {
-		out = append(out, map[string]any{"name": t, "description": "fake tool " + t, "inputSchema": map[string]any{"type": "object"}})
+		def := map[string]any{"name": t, "description": "fake tool " + t, "inputSchema": map[string]any{"type": "object"}}
+		if f.tasksOn || f.claim {
+			def["execution"] = map[string]any{"taskSupport": "optional"}
+		}
+		out = append(out, def)
 	}
 	return out
 }
@@ -215,6 +229,8 @@ func main() {
 	page := flag.Int("skills-page", 0, "")
 	extras := flag.Bool("resources", false, "")
 	apps := flag.Bool("apps", false, "")
+	tasks := flag.Bool("tasks", false, "")
+	claim := flag.Bool("claim-task-support", false, "")
 	spawnLog := flag.String("spawn-log", "", "")
 	flag.Parse()
 	if *spawnLog != "" {
@@ -226,6 +242,7 @@ func main() {
 	fmt.Fprintf(os.Stderr, "fake server %s up\n", *name)
 	f := &fake{name: *name, prefix: *prefix, page: *page, out: bufio.NewWriter(os.Stdout), tools: list(*tools), asks: map[string]chan map[string]any{}}
 	f.extras, f.subs, f.apps = *extras, map[string]bool{}, *apps
+	f.tasksOn, f.taskMap, f.claim = *tasks, map[string]*fakeTask{}, *claim
 	if f.extras {
 		f.extraRes = []string{"fake://" + *name + "/readme"}
 	}
@@ -268,6 +285,10 @@ func (f *fake) handle(msg map[string]any, instructions string) {
 			f.uiOn = len(types) > 0 && types[0] == "text/html;profile=mcp-app"
 		}
 		caps := map[string]any{"tools": map[string]any{"listChanged": true}}
+		if f.tasksOn {
+			caps["tasks"] = map[string]any{"list": map[string]any{}, "cancel": map[string]any{},
+				"requests": map[string]any{"tools": map[string]any{"call": map[string]any{}}}}
+		}
 		if f.extras {
 			caps["resources"] = map[string]any{"subscribe": true, "listChanged": true}
 			caps["prompts"] = map[string]any{"listChanged": true}
@@ -377,6 +398,48 @@ func (f *fake) handle(msg map[string]any, instructions string) {
 			return
 		}
 		result(map[string]any{"resources": kids})
+	case method == "tools/call" && f.tasksOn && params["task"] != nil:
+		result(map[string]any{"task": f.startTask(params)})
+	case f.tasksOn && method == "tasks/get":
+		tid, _ := params["taskId"].(string)
+		if t := f.task(tid); t != nil {
+			result(t.state())
+		} else {
+			f.send(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": -32602, "message": "no such task"}})
+		}
+	case f.tasksOn && method == "tasks/list":
+		f.mu.Lock()
+		var all []any
+		for _, t := range f.taskMap {
+			all = append(all, t.state())
+		}
+		f.mu.Unlock()
+		result(map[string]any{"tasks": all})
+	case f.tasksOn && method == "tasks/cancel":
+		tid, _ := params["taskId"].(string)
+		if t := f.task(tid); t != nil {
+			t.finish("cancelled", nil)
+			result(t.state())
+		} else {
+			f.send(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": -32602, "message": "no such task"}})
+		}
+	case f.tasksOn && method == "tasks/result":
+		tid, _ := params["taskId"].(string)
+		t := f.task(tid)
+		if t == nil {
+			f.send(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": -32602, "message": "no such task"}})
+			return
+		}
+		go func() {
+			close(t.waiting)
+			<-t.done
+			r := map[string]any{"content": []any{map[string]any{"type": "text", "text": t.text}},
+				"_meta": map[string]any{"io.modelcontextprotocol/related-task": map[string]any{"taskId": t.id}}}
+			if t.status != "completed" {
+				r["isError"] = true
+			}
+			f.send(map[string]any{"jsonrpc": "2.0", "id": id, "result": r})
+		}()
 	case method == "tools/call":
 		go f.call(id, params)
 	case method != "":
@@ -392,6 +455,87 @@ func (f *fake) handle(msg map[string]any, instructions string) {
 			ch <- msg
 		}
 	}
+}
+
+type fakeTask struct {
+	f       *fake
+	id      string
+	mu      sync.Mutex
+	status  string
+	text    string
+	waiting chan struct{}
+	done    chan struct{}
+}
+
+func (t *fakeTask) state() map[string]any {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return map[string]any{"taskId": t.id, "status": t.status, "createdAt": "2026-01-01T00:00:00Z", "lastUpdatedAt": "2026-01-01T00:00:00Z", "ttl": 60000, "pollInterval": 50}
+}
+
+func (t *fakeTask) finish(status string, text *string) {
+	t.mu.Lock()
+	if t.status != "working" && t.status != "input_required" {
+		t.mu.Unlock()
+		return
+	}
+	t.status = status
+	if text != nil {
+		t.text = *text
+	}
+	t.mu.Unlock()
+	close(t.done)
+	t.f.send(map[string]any{"jsonrpc": "2.0", "method": "notifications/tasks/status", "params": t.state()})
+}
+
+func (f *fake) task(id string) *fakeTask {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.taskMap[id]
+}
+
+func (f *fake) startTask(params map[string]any) map[string]any {
+	f.mu.Lock()
+	f.nextTask++
+	t := &fakeTask{f: f, id: fmt.Sprintf("task-%d", f.nextTask), status: "working", waiting: make(chan struct{}), done: make(chan struct{})}
+	f.taskMap[t.id] = t
+	f.mu.Unlock()
+	tool, _ := params["name"].(string)
+	args, _ := params["arguments"].(map[string]any)
+	go func() {
+		switch tool {
+		case "ask_task":
+			<-t.waiting
+			t.mu.Lock()
+			t.status = "input_required"
+			t.mu.Unlock()
+			f.mu.Lock()
+			f.nextAsk++
+			askID := fmt.Sprintf("ask-%d", f.nextAsk)
+			ch := make(chan map[string]any, 1)
+			f.asks[askID] = ch
+			f.mu.Unlock()
+			f.send(map[string]any{"jsonrpc": "2.0", "id": askID, "method": "elicitation/create", "params": map[string]any{
+				"message": "name?", "requestedSchema": map[string]any{"type": "object"},
+				"_meta": map[string]any{"io.modelcontextprotocol/related-task": map[string]any{"taskId": t.id}}}})
+			answer := <-ch
+			b, _ := json.Marshal(answer["result"])
+			text := "answered " + string(b)
+			t.mu.Lock()
+			t.status = "working"
+			t.mu.Unlock()
+			t.finish("completed", &text)
+		default:
+			ms := 50.0
+			if n, ok := args["ms"].(float64); ok {
+				ms = n
+			}
+			time.Sleep(time.Duration(ms) * time.Millisecond)
+			text := fmt.Sprintf("task %s ran %s", t.id, tool)
+			t.finish("completed", &text)
+		}
+	}()
+	return t.state()
 }
 
 func (f *fake) call(id any, params map[string]any) {

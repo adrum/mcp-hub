@@ -24,6 +24,8 @@ type Catalog struct {
 	Originals map[string][]toolPair
 	// Apps is true when a server offers MCP Apps.
 	Apps bool
+	// Tasks is true when a server runs tool calls as tasks.
+	Tasks bool
 	// Routes maps an exposed name to (server, original tool name).
 	Routes map[string]toolPair
 	// Instructions for initialize.
@@ -60,7 +62,10 @@ func buildCatalog(sources []catalogSource, local []map[string]any, disabled func
 	sort.Slice(sources, func(a, b int) bool { return sources[a].name < sources[b].name })
 	var pairs []toolPair
 	var defs []map[string]any
+	tasks := false
 	for _, s := range sources {
+		runsTasks := runsToolTasks(s.entry.Capabilities)
+		tasks = tasks || runsTasks
 		for _, t := range s.entry.Tools {
 			m, ok := t.(map[string]any)
 			if !ok {
@@ -69,6 +74,9 @@ func buildCatalog(sources []catalogSource, local []map[string]any, disabled func
 			name, ok := m["name"].(string)
 			if !ok {
 				continue
+			}
+			if !runsTasks {
+				m = withoutTaskSupport(m)
 			}
 			pairs = append(pairs, toolPair{s.name, name})
 			defs = append(defs, m)
@@ -104,6 +112,7 @@ func buildCatalog(sources []catalogSource, local []map[string]any, disabled func
 			c.Apps = true
 		}
 	}
+	c.Tasks = tasks
 	names := make([]string, len(sources))
 	for i, s := range sources {
 		names[i] = s.name
@@ -139,6 +148,31 @@ func buildCatalog(sources []catalogSource, local []map[string]any, disabled func
 	}
 	c.Instructions = instructions(sources)
 	return c
+}
+
+// withoutTaskSupport drops execution.taskSupport from a tool whose server
+// doesn't run tasks: the hub declares tasks for every server it serves, so
+// a client would otherwise ask that server for one.
+func withoutTaskSupport(def map[string]any) map[string]any {
+	ex, ok := def["execution"].(map[string]any)
+	if !ok {
+		return def
+	}
+	if _, ok := ex["taskSupport"]; !ok {
+		return def
+	}
+	cp := make(map[string]any, len(def))
+	for k, v := range def {
+		cp[k] = v
+	}
+	e := make(map[string]any, len(ex))
+	for k, v := range ex {
+		if k != "taskSupport" {
+			e[k] = v
+		}
+	}
+	cp["execution"] = e
+	return cp
 }
 
 func instructions(sources []catalogSource) string {

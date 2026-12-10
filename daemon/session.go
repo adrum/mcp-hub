@@ -119,7 +119,8 @@ func (s *Session) close() {
 
 // initializeResult is the hub's initialize result. The skills extension is
 // declared (with directory reads) only when there's a skill source.
-func initializeResult(params map[string]any, instructions, version string, offerSkills, offerApps bool) map[string]any {
+func initializeResult(params map[string]any, instructions, version string, c *Catalog) map[string]any {
+	offerSkills, offerApps := c.SkillsEnabled, c.Apps
 	requested, _ := params["protocolVersion"].(string)
 	v := SupportedVersions[0]
 	if slices.Contains(SupportedVersions, requested) {
@@ -140,6 +141,9 @@ func initializeResult(params map[string]any, instructions, version string, offer
 	}
 	if len(ext) > 0 {
 		caps["extensions"] = ext
+	}
+	if c.Tasks {
+		caps["tasks"] = tasksCapability()
 	}
 	return map[string]any{
 		"protocolVersion": v,
@@ -168,7 +172,7 @@ func (h *Hub) handle(s *Session, msg map[string]any) {
 			h.waitCatalog(h.opts.PrimeWait)
 			c := h.catalog()
 			s.skills.Store(c.SkillsEnabled)
-			s.send(protocol.Result(id, initializeResult(params, c.Instructions, h.opts.Version, c.SkillsEnabled, c.Apps)))
+			s.send(protocol.Result(id, initializeResult(params, c.Instructions, h.opts.Version, c)))
 			s.initialized.Store(true)
 			h.changedSoon()
 		case "ping", "logging/setLevel":
@@ -228,6 +232,10 @@ func (h *Hub) handle(s *Session, msg map[string]any) {
 			go h.getPrompt(s, id, params)
 		case "completion/complete":
 			go h.complete(s, id, params)
+		case "tasks/get", "tasks/result", "tasks/cancel":
+			go h.taskRequest(s, id, method, params)
+		case "tasks/list":
+			go h.listTasks(s, id)
 		default:
 			s.send(protocol.Error(id, protocol.MethodNotFound, "method not found: "+method))
 		}
