@@ -27,6 +27,14 @@ type Catalog struct {
 	// a server that declares the skills extension. Only then does the hub
 	// declare the extension.
 	SkillsEnabled bool
+	// Prompts as sessions see them (renamed), and the way back.
+	Prompts      []any
+	PromptRoutes map[string]toolPair
+	// Resources and ResourceTemplates as the servers listed them, and the
+	// routes from a URI to its server.
+	Resources         []any
+	ResourceTemplates []any
+	resources         resourceRoutes
 	// ServerSkillsOff holds server/name ids that are turned off.
 	disabled func(id string) bool
 }
@@ -93,6 +101,8 @@ func buildCatalog(sources []catalogSource, local []map[string]any, disabled func
 			c.SkillsEnabled = true
 		}
 	}
+	c.Prompts, c.PromptRoutes = buildPrompts(sources)
+	c.resources, c.Resources, c.ResourceTemplates = buildResourceRoutes(sources)
 	c.Instructions = instructions(sources)
 	return c
 }
@@ -101,7 +111,8 @@ func instructions(sources []catalogSource) string {
 	var b strings.Builder
 	b.WriteString("mcp-hub serves the tools of several MCP servers through one connection. " +
 		"Each tool's name starts with its server's name and an underscore " +
-		"(for example, a server named blender with a tool get_scene is blender_get_scene).")
+		"(for example, a server named blender with a tool get_scene is blender_get_scene). " +
+		"Prompts are named the same way; resources keep their servers' URIs.")
 	if len(sources) > 0 {
 		names := make([]string, len(sources))
 		for i, s := range sources {

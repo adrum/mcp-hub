@@ -123,7 +123,12 @@ func initializeResult(params map[string]any, instructions, version string, offer
 	if slices.Contains(SupportedVersions, requested) {
 		v = requested
 	}
-	caps := map[string]any{"tools": map[string]any{"listChanged": true}}
+	caps := map[string]any{
+		"tools":       map[string]any{"listChanged": true},
+		"resources":   map[string]any{"listChanged": true, "subscribe": true},
+		"prompts":     map[string]any{"listChanged": true},
+		"completions": map[string]any{},
+	}
 	if offerSkills {
 		caps["extensions"] = map[string]any{SkillsExtension: map[string]any{"directoryRead": true}}
 	}
@@ -162,7 +167,19 @@ func (h *Hub) handle(s *Session, msg map[string]any) {
 			s.send(protocol.Result(id, map[string]any{"tools": h.catalog().Tools}))
 		case "tools/call":
 			go h.callTool(s, id, params)
-		case "skills/list", "skills/get", "resources/read", "resources/directory/read":
+		case "resources/read":
+			if !isSkillURI(uriParam(params)) {
+				go h.readResource(s, id, params)
+				return
+			}
+			go func() {
+				if r, err := h.resourcesRead(s, params); err != nil {
+					s.send(protocol.Error(id, err.Code, err.Message))
+				} else {
+					s.send(protocol.Result(id, r))
+				}
+			}()
+		case "skills/list", "skills/get", "resources/directory/read":
 			go func() {
 				var r map[string]any
 				var err *protocol.RPCError
@@ -171,8 +188,6 @@ func (h *Hub) handle(s *Session, msg map[string]any) {
 					r, err = h.skillsList(params)
 				case "skills/get":
 					r, err = h.skillsGet(params)
-				case "resources/read":
-					r, err = h.resourcesRead(s, params)
 				default:
 					r, err = h.directoryRead(s, params)
 				}
@@ -183,11 +198,20 @@ func (h *Hub) handle(s *Session, msg map[string]any) {
 				}
 			}()
 		case "resources/list":
-			s.send(protocol.Result(id, map[string]any{"resources": []any{}}))
+			h.waitCatalog(h.opts.PrimeWait)
+			s.send(protocol.Result(id, map[string]any{"resources": h.catalog().Resources}))
 		case "resources/templates/list":
-			s.send(protocol.Result(id, map[string]any{"resourceTemplates": []any{}}))
+			h.waitCatalog(h.opts.PrimeWait)
+			s.send(protocol.Result(id, map[string]any{"resourceTemplates": h.catalog().ResourceTemplates}))
+		case "resources/subscribe", "resources/unsubscribe":
+			go h.subscribe(s, id, params, method == "resources/subscribe")
 		case "prompts/list":
-			s.send(protocol.Result(id, map[string]any{"prompts": []any{}}))
+			h.waitCatalog(h.opts.PrimeWait)
+			s.send(protocol.Result(id, map[string]any{"prompts": h.catalog().Prompts}))
+		case "prompts/get":
+			go h.getPrompt(s, id, params)
+		case "completion/complete":
+			go h.complete(s, id, params)
 		default:
 			s.send(protocol.Error(id, protocol.MethodNotFound, "method not found: "+method))
 		}

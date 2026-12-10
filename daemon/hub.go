@@ -81,6 +81,10 @@ type Hub struct {
 	nextSession atomic.Int64
 	ticks       atomic.Int64
 
+	// Resource subscriptions: which sessions want updates for a URI.
+	resMu   sync.Mutex
+	resSubs map[resourceKey]map[int64]bool
+
 	subMu   sync.Mutex
 	subs    map[*protocol.Conn]bool
 	dirty   bool
@@ -163,7 +167,7 @@ func Run(ctx context.Context, opts Options) error {
 	inode := socketInode(l.Socket)
 	h := &Hub{
 		opts: opts, startedAt: nowSecs(), servers: map[string]*Server{}, cfg: &config.Config{},
-		sessionMap: map[int64]*Session{}, catChanged: make(chan struct{}), lastActive: time.Now(),
+		sessionMap: map[int64]*Session{}, resSubs: map[resourceKey]map[int64]bool{}, catChanged: make(chan struct{}), lastActive: time.Now(),
 		local: &LocalSkills{Skills: map[string]*LocalSkill{}}, subs: map[*protocol.Conn]bool{},
 	}
 	h.cat = buildCatalog(nil, nil, h.skillDisabled)
@@ -451,6 +455,12 @@ func (h *Hub) rebuildCatalog() {
 	h.mu.Unlock()
 	toolsChanged := !sameJSON(prev.Tools, next.Tools)
 	skillsChanged := !sameJSON(prev.Skills, next.Skills)
+	if !sameJSON(prev.Resources, next.Resources) || !sameJSON(prev.ResourceTemplates, next.ResourceTemplates) {
+		h.broadcast("notifications/resources/list_changed")
+	}
+	if !sameJSON(prev.Prompts, next.Prompts) {
+		h.broadcast("notifications/prompts/list_changed")
+	}
 	if toolsChanged {
 		msg := protocol.Notification("notifications/tools/list_changed", map[string]any{})
 		for _, s := range h.sessions() {
@@ -594,6 +604,7 @@ func (h *Hub) serveSession(c *protocol.Conn, ctx map[string]any) {
 	for _, srv := range h.serverList() {
 		srv.forgetSession(s.ID)
 	}
+	h.dropSubscriptions(s.ID)
 	s.close()
 	info := s.info()
 	logf("mcp-hub: session %d ended (cwd %s)", s.ID, info.Cwd)

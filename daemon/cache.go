@@ -20,7 +20,7 @@ import (
 
 // cacheVersion is bumped when the entry format changes; older entries are
 // refetched.
-const cacheVersion = 3
+const cacheVersion = 4
 
 // Entry is what a server told the hub about itself.
 type Entry struct {
@@ -35,6 +35,11 @@ type Entry struct {
 	// Skills are the server's skill entries (as kept, in its own URIs) when
 	// it declares the skills extension; nil when it doesn't.
 	Skills []any `json:"skills"`
+	// Resources, ResourceTemplates and Prompts are the server's lists when
+	// it declares the capability; nil when it doesn't.
+	Resources         []any `json:"resources"`
+	ResourceTemplates []any `json:"resourceTemplates"`
+	Prompts           []any `json:"prompts"`
 }
 
 func newEntry(fp string, init map[string]any, tools, skills []any) *Entry {
@@ -65,7 +70,24 @@ func (e *Entry) clone() *Entry {
 	if e.Skills != nil {
 		c.Skills = append([]any{}, e.Skills...)
 	}
+	c.Resources = cloneList(e.Resources)
+	c.ResourceTemplates = cloneList(e.ResourceTemplates)
+	c.Prompts = cloneList(e.Prompts)
 	return &c
+}
+
+func cloneList(l []any) []any {
+	if l == nil {
+		return nil
+	}
+	return append([]any{}, l...)
+}
+
+// capability is the server's capability object (resources, prompts,
+// completions), or nil when it didn't declare it.
+func (e *Entry) capability(name string) map[string]any {
+	c, _ := e.Capabilities[name].(map[string]any)
+	return c
 }
 
 // resolveCommand finds command the way a shell would: as a path when it has
@@ -168,6 +190,9 @@ func loadCache(dir, name string) *Entry {
 	}
 	e.Tools = tools
 	e.Skills, _ = m["skills"].([]any)
+	e.Resources, _ = m["resources"].([]any)
+	e.ResourceTemplates, _ = m["resourceTemplates"].([]any)
+	e.Prompts, _ = m["prompts"].([]any)
 	return e
 }
 

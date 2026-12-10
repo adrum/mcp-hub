@@ -333,6 +333,7 @@ func (s *Server) start(gen uint64) error {
 	caps, _ := init["capabilities"].(map[string]any)
 	skills := s.listSkills(gen, caps)
 	entry := newEntry(fingerprint(spec, l.cwd, l.pathEnv), init, tools, skills)
+	s.listExtras(gen, entry)
 	if err := saveCache(s.cacheDir, s.Name, entry); err != nil {
 		logf("[%s] %v", s.Name, err)
 	}
@@ -353,7 +354,66 @@ func (s *Server) start(gen uint64) error {
 		logf("[%s] ready with %d tools", s.Name, len(entry.Tools))
 	}
 	s.hub.rebuildCatalog()
+	s.hub.resubscribe(s, gen)
 	return nil
+}
+
+// listExtras fills in the resources, resource templates and prompts the
+// server declared. A list that fails counts as empty: the tools stand on
+// their own.
+func (s *Server) listExtras(gen uint64, e *Entry) {
+	if e.capability("resources") != nil {
+		e.Resources = s.listOrEmpty(gen, "resources/list", "resources")
+		e.ResourceTemplates = s.listOrEmpty(gen, "resources/templates/list", "resourceTemplates")
+	}
+	if e.capability("prompts") != nil {
+		e.Prompts = s.listOrEmpty(gen, "prompts/list", "prompts")
+	}
+}
+
+func (s *Server) listOrEmpty(gen uint64, method, key string) []any {
+	items, err := s.pages(gen, method, key, nil, startTimeout)
+	if err != nil {
+		if err.Code != protocol.MethodNotFound {
+			logf("[%s] couldn't list %s: %s", s.Name, key, err.Message)
+		}
+		return []any{}
+	}
+	return items
+}
+
+// refreshExtras: the child said its resources or prompts changed.
+func (s *Server) refreshExtras(gen uint64, what string) {
+	info := s.Info()
+	if info == nil {
+		return
+	}
+	fresh := &Entry{}
+	if what == "resources" {
+		fresh.Capabilities = map[string]any{"resources": info.capability("resources")}
+	} else {
+		fresh.Capabilities = map[string]any{"prompts": info.capability("prompts")}
+	}
+	s.listExtras(gen, fresh)
+	s.mu.Lock()
+	if s.info == nil || s.live != gen {
+		s.mu.Unlock()
+		return
+	}
+	e := s.info.clone()
+	if what == "resources" {
+		e.Resources, e.ResourceTemplates = fresh.Resources, fresh.ResourceTemplates
+	} else {
+		e.Prompts = fresh.Prompts
+	}
+	e.SavedAt = nowSecs()
+	s.info = e
+	s.mu.Unlock()
+	if err := saveCache(s.cacheDir, s.Name, e); err != nil {
+		logf("[%s] %v", s.Name, err)
+	}
+	logf("[%s] %s changed", s.Name, what)
+	s.hub.rebuildCatalog()
 }
 
 // openProcess starts a local server and wires its stdio to the hub.
@@ -785,6 +845,14 @@ func (s *Server) onMessage(gen uint64, msg map[string]any) {
 			go s.refreshTools(gen)
 		case "notifications/skills/list_changed":
 			go s.refreshSkills(gen)
+		case "notifications/resources/list_changed":
+			go s.refreshExtras(gen, "resources")
+		case "notifications/prompts/list_changed":
+			go s.refreshExtras(gen, "prompts")
+		case "notifications/resources/updated":
+			if uri, ok := params["uri"].(string); ok {
+				s.hub.resourceUpdated(s.Name, uri, msg)
+			}
 		case "notifications/message":
 			level, _ := params["level"].(string)
 			if level == "" {

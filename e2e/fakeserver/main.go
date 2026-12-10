@@ -16,6 +16,12 @@
 // at <prefix><name>/... (--skill-prefix, default skill://);
 // --dynamic-skills c serves skills with "resources": "dynamic";
 // --skills-page N pages skills/list N at a time.
+//
+// --resources declares resources (with subscribe), prompts and
+// completions: resource fake://<name>/readme, template
+// fake://<name>/items/{id}, prompt greet (argument who). Tools
+// add_resource (adds arguments.uri, sends list_changed) and touch (sends
+// resources/updated for arguments.uri).
 package main
 
 import (
@@ -41,6 +47,9 @@ type file struct {
 type fake struct {
 	name     string
 	skillsOn bool
+	extras   bool
+	extraRes []string
+	subs     map[string]bool
 	dynamic  []string
 	prefix   string
 	page     int
@@ -198,6 +207,7 @@ func main() {
 	dynamic := flag.String("dynamic-skills", "\x00", "")
 	prefix := flag.String("skill-prefix", "skill://", "")
 	page := flag.Int("skills-page", 0, "")
+	extras := flag.Bool("resources", false, "")
 	spawnLog := flag.String("spawn-log", "", "")
 	flag.Parse()
 	if *spawnLog != "" {
@@ -208,6 +218,10 @@ func main() {
 	}
 	fmt.Fprintf(os.Stderr, "fake server %s up\n", *name)
 	f := &fake{name: *name, prefix: *prefix, page: *page, out: bufio.NewWriter(os.Stdout), tools: list(*tools), asks: map[string]chan map[string]any{}}
+	f.extras, f.subs = *extras, map[string]bool{}
+	if f.extras {
+		f.extraRes = []string{"fake://" + *name + "/readme"}
+	}
 	if *skills != "\x00" {
 		f.skillsOn, f.skills = true, list(*skills)
 	}
@@ -241,6 +255,11 @@ func (f *fake) handle(msg map[string]any, instructions string) {
 	switch {
 	case method == "initialize":
 		caps := map[string]any{"tools": map[string]any{"listChanged": true}}
+		if f.extras {
+			caps["resources"] = map[string]any{"subscribe": true, "listChanged": true}
+			caps["prompts"] = map[string]any{"listChanged": true}
+			caps["completions"] = map[string]any{}
+		}
 		if f.skillsOn {
 			caps["extensions"] = map[string]any{"io.modelcontextprotocol/skills": map[string]any{"directoryRead": true}}
 		}
@@ -272,6 +291,49 @@ func (f *fake) handle(msg map[string]any, instructions string) {
 			r["nextCursor"] = strconv.Itoa(start + size)
 		}
 		result(r)
+	case f.extras && method == "resources/list":
+		f.mu.Lock()
+		var res []any
+		for _, u := range f.extraRes {
+			res = append(res, map[string]any{"uri": u, "name": u[strings.LastIndex(u, "/")+1:], "mimeType": "text/plain"})
+		}
+		f.mu.Unlock()
+		result(map[string]any{"resources": res})
+	case f.extras && method == "resources/templates/list":
+		result(map[string]any{"resourceTemplates": []any{map[string]any{"uriTemplate": "fake://" + f.name + "/items/{id}", "name": "item"}}})
+	case f.extras && method == "resources/read" && strings.HasPrefix(uri, "fake://"):
+		result(map[string]any{"contents": []any{map[string]any{"uri": uri, "mimeType": "text/plain", "text": "contents of " + uri + " from " + f.name}}})
+	case f.extras && (method == "resources/subscribe" || method == "resources/unsubscribe"):
+		f.mu.Lock()
+		f.subs[uri] = method == "resources/subscribe"
+		f.mu.Unlock()
+		fmt.Fprintf(os.Stderr, "%s %s\n", method, uri)
+		result(map[string]any{})
+	case f.extras && method == "prompts/list":
+		result(map[string]any{"prompts": []any{map[string]any{"name": "greet", "description": "Greets someone", "arguments": []any{map[string]any{"name": "who", "required": true}}}}})
+	case f.extras && method == "prompts/get":
+		name, _ := params["name"].(string)
+		if name != "greet" {
+			f.send(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": -32602, "message": "unknown prompt " + name}})
+			return
+		}
+		args, _ := params["arguments"].(map[string]any)
+		who, _ := args["who"].(string)
+		result(map[string]any{"messages": []any{map[string]any{"role": "user", "content": map[string]any{"type": "text", "text": "Hello " + who + " from " + f.name}}}})
+	case f.extras && method == "completion/complete":
+		ref, _ := params["ref"].(map[string]any)
+		arg, _ := params["argument"].(map[string]any)
+		prefix, _ := arg["value"].(string)
+		values := []any{}
+		for _, v := range []string{"alpha", "beta", "bravo"} {
+			if strings.HasPrefix(v, prefix) {
+				values = append(values, fmt.Sprintf("%v:%s", ref["name"], v))
+			}
+		}
+		if ref["type"] == "ref/resource" {
+			values = append(values, fmt.Sprintf("%v", ref["uri"]))
+		}
+		result(map[string]any{"completion": map[string]any{"values": values, "hasMore": false}})
 	case method == "resources/read" && f.skillsOn:
 		mime, body, ok := f.file(uri)
 		if !ok {
@@ -336,6 +398,17 @@ func (f *fake) call(id any, params map[string]any) {
 			}
 		}
 		f.reply(id, "done")
+	case "add_resource":
+		u, _ := args["uri"].(string)
+		f.mu.Lock()
+		f.extraRes = append(f.extraRes, u)
+		f.mu.Unlock()
+		f.send(map[string]any{"jsonrpc": "2.0", "method": "notifications/resources/list_changed"})
+		f.reply(id, "ok")
+	case "touch":
+		u, _ := args["uri"].(string)
+		f.send(map[string]any{"jsonrpc": "2.0", "method": "notifications/resources/updated", "params": map[string]any{"uri": u}})
+		f.reply(id, "ok")
 	case "whoami":
 		f.reply(id, strconv.Itoa(os.Getpid()))
 	case "ask_roots":
