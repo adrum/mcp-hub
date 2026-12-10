@@ -50,6 +50,11 @@ type Options struct {
 	LaunchAgent func() string
 	// SkillsHome is where installed skills live (default skills.DefaultHome).
 	SkillsHome *skills.Home
+	// Builtin are servers the embedding app supplies, such as Butler's own
+	// MCP server. They run like configured servers but aren't in the config
+	// file, so they can't be edited or removed there; a configured server
+	// with the same name is skipped.
+	Builtin []config.Server
 	// TakeOver: when a hub already answers on the socket, replace it rather
 	// than give up. The LaunchAgent's hub does this, so a hub a shim started
 	// while it was being installed hands over (it sees its socket replaced
@@ -341,6 +346,7 @@ func (h *Hub) reloadConfig() {
 }
 
 func (h *Hub) applyConfig(cfg *config.Config) {
+	cfg = withBuiltins(cfg, h.opts.Builtin)
 	for _, s := range cfg.Skipped {
 		logf("mcp-hub: skipping %q: %s", s.Name, s.Reason)
 	}
@@ -452,7 +458,7 @@ func (h *Hub) rebuildCatalog() {
 	var sources []catalogSource
 	for _, s := range h.serverList() {
 		if info := s.Info(); info != nil && s.Enabled() {
-			sources = append(sources, catalogSource{s.Name, info})
+			sources = append(sources, catalogSource{name: s.Name, entry: info, bare: s.Spec().Unprefixed})
 		}
 	}
 	ls := h.localSkills()
@@ -945,6 +951,11 @@ func (h *Hub) control(c *protocol.Conn, method string, params map[string]any) (a
 	if err != nil {
 		return nil, &protocol.RPCError{Code: protocol.InvalidParams, Message: err.Error()}
 	}
+	serverEdit := method == protocol.MethodServerAdd || method == protocol.MethodServerUpdate ||
+		method == protocol.MethodServerRemove || method == protocol.MethodServerEnable
+	if serverEdit && (h.isBuiltin(p.Name) || h.isBuiltin(p.Server.Name)) {
+		return nil, &protocol.RPCError{Code: protocol.InvalidParams, Message: "that's a built-in server; it can't be changed or removed here"}
+	}
 	switch method {
 	case protocol.MethodServerAdd:
 		return h.edited(config.AddServer(path, p.Server))
@@ -1018,4 +1029,42 @@ func OfflineServers(cfg *config.Config, l config.Layout) protocol.ServersReport 
 		rep.Servers = append(rep.Servers, st)
 	}
 	return rep
+}
+
+// withBuiltins puts the embedding app's servers first, ahead of the config
+// file's, and skips a configured server that takes a built-in's name.
+func withBuiltins(cfg *config.Config, builtins []config.Server) *config.Config {
+	if len(builtins) == 0 {
+		return cfg
+	}
+	out := *cfg
+	taken := map[string]bool{}
+	out.Servers = make([]config.Server, 0, len(builtins)+len(cfg.Servers))
+	for _, b := range builtins {
+		b.Builtin = true
+		if b.Mode == "" {
+			b.Mode = config.ModeShared
+		}
+		taken[b.Name] = true
+		out.Servers = append(out.Servers, b)
+	}
+	out.Skipped = append([]protocol.Skipped(nil), cfg.Skipped...)
+	for _, s := range cfg.Servers {
+		if taken[s.Name] {
+			out.Skipped = append(out.Skipped, protocol.Skipped{Name: s.Name, Reason: "the name is taken by a built-in server"})
+			continue
+		}
+		out.Servers = append(out.Servers, s)
+	}
+	return &out
+}
+
+// isBuiltin reports whether name is one of the embedding app's servers.
+func (h *Hub) isBuiltin(name string) bool {
+	for _, b := range h.opts.Builtin {
+		if b.Name == name {
+			return true
+		}
+	}
+	return false
 }

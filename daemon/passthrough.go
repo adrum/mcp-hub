@@ -163,7 +163,7 @@ func buildPrompts(sources []catalogSource) ([]any, map[string]toolPair) {
 			if !ok || name == "" {
 				continue
 			}
-			pairs = append(pairs, toolPair{s.name, name})
+			pairs = append(pairs, toolPair{s.name, name, s.bare})
 			defs = append(defs, m)
 		}
 	}

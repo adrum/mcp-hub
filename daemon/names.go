@@ -60,7 +60,12 @@ func hashed(base, key string) string {
 	return fmt.Sprintf("%s_%08x", base, uint32(fnv64([]byte(key))))
 }
 
-type toolPair struct{ server, tool string }
+// toolPair is a server's tool (or prompt). bare: the server is
+// Unprefixed, so the name is the tool's own.
+type toolPair struct {
+	server, tool string
+	bare         bool
+}
 
 // assignNames gives each (server, tool) pair its exposed name, in order.
 func assignNames(pairs []toolPair) []string {
@@ -70,6 +75,10 @@ func assignNames(pairs []toolPair) []string {
 	}
 	sort.SliceStable(order, func(a, b int) bool {
 		pa, pb := pairs[order[a]], pairs[order[b]]
+		// Unprefixed servers first, so their plain names win a collision.
+		if pa.bare != pb.bare {
+			return pa.bare
+		}
 		if pa.server != pb.server {
 			return pa.server < pb.server
 		}
@@ -80,6 +89,9 @@ func assignNames(pairs []toolPair) []string {
 	for _, i := range order {
 		p := pairs[i]
 		base := Sanitize(p.server) + "_" + Sanitize(p.tool)
+		if p.bare {
+			base = Sanitize(p.tool)
+		}
 		key := p.server + "\x00" + p.tool
 		name := base
 		if len(base) > MaxNameLen {

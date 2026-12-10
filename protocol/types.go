@@ -66,6 +66,13 @@ type ServerConfig struct {
 	Enabled         bool              `json:"enabled"`
 	Mode            string            `json:"mode"`
 	IdleTimeoutSecs int               `json:"idleTimeoutSecs,omitempty"`
+	// Unprefixed exposes the server's tools and prompts under their own
+	// names instead of <server>_<name>. Meant for the app embedding the hub
+	// (Butler's own tools); its names win a collision with a prefixed one.
+	Unprefixed bool `json:"unprefixed,omitempty"`
+	// Builtin marks a server the embedding app supplies (Options.Builtin):
+	// it isn't in the config file and can't be edited or removed there.
+	Builtin bool `json:"builtin,omitempty"`
 }
 
 // ServerPatch changes some of a server's settings; nil fields stay.
@@ -106,6 +113,10 @@ type ServerState struct {
 	Skills          *int `json:"skills,omitempty"`
 	Cached          bool `json:"cached"`
 	IdleTimeoutSecs int  `json:"idleTimeoutSecs"`
+	// Builtin: supplied by the app embedding the hub, not the config file.
+	Builtin bool `json:"builtin,omitempty"`
+	// Unprefixed: its tools keep their own names.
+	Unprefixed bool `json:"unprefixed,omitempty"`
 }
 
 // Skipped is a config entry the hub won't run, and why.

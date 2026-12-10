@@ -53,6 +53,8 @@ type Catalog struct {
 type catalogSource struct {
 	name  string
 	entry *Entry
+	// bare: the server is Unprefixed, so its names aren't prefixed.
+	bare bool
 }
 
 // ServerSkillID is how config names a server's skill: server/name.
@@ -78,7 +80,7 @@ func buildCatalog(sources []catalogSource, local []map[string]any, disabled func
 			if !runsTasks {
 				m = withoutTaskSupport(m)
 			}
-			pairs = append(pairs, toolPair{s.name, name})
+			pairs = append(pairs, toolPair{s.name, name, s.bare})
 			defs = append(defs, m)
 		}
 	}

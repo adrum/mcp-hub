@@ -1287,6 +1287,7 @@ func (s *Server) snapshot() protocol.ServerState {
 		Name: s.Name, Command: config.CommandLine(s.spec), Enabled: s.spec.Enabled, Mode: s.spec.Mode,
 		PID: s.pid, Remote: s.spec.URL != "", Sessions: len(s.users), LastCall: s.lastCall, Restarts: s.restarts,
 		LastError: s.lastError, Cached: s.info != nil, IdleTimeoutSecs: s.spec.IdleTimeoutSecs,
+		Builtin: s.spec.Builtin, Unprefixed: s.spec.Unprefixed,
 	}
 	switch {
 	case !s.spec.Enabled:
