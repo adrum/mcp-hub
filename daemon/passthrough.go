@@ -186,11 +186,15 @@ func buildPrompts(sources []catalogSource) ([]any, map[string]toolPair) {
 
 type resourceKey struct{ server, uri string }
 
-// broadcast sends a notification to every initialized session.
+// broadcast sends a list change to every session: an initialized one
+// directly, a modern one on the listen streams that asked for it.
 func (h *Hub) broadcast(method string) {
 	msg := protocol.Notification(method, map[string]any{})
 	for _, s := range h.sessions() {
-		if s.initialized.Load() {
+		switch {
+		case s.modern.Load():
+			s.notifyListeners(method)
+		case s.initialized.Load():
 			s.send(msg)
 		}
 	}
@@ -220,8 +224,13 @@ func copyParams(params map[string]any) map[string]any {
 	return p
 }
 
-func resourceNotFound(uri string) *protocol.RPCError {
-	return &protocol.RPCError{Code: -32002, Message: "Resource not found: " + uri}
+// resourceNotFound is -32002 before 2026-07-28, -32602 from it.
+func resourceNotFound(s *Session, uri string) *protocol.RPCError {
+	code := -32002
+	if s.modern.Load() {
+		code = protocol.InvalidParams
+	}
+	return &protocol.RPCError{Code: code, Message: "Resource not found: " + uri}
 }
 
 // readResource: a URI no skill owns goes to the server that lists it.
@@ -229,11 +238,25 @@ func (h *Hub) readResource(s *Session, id any, params map[string]any) {
 	uri := uriParam(params)
 	server := h.catalog().resources.serverFor(uri)
 	if server == "" {
-		e := resourceNotFound(uri)
+		e := resourceNotFound(s, uri)
 		s.send(protocol.Error(id, e.Code, e.Message))
 		return
 	}
-	h.relay(s, id, server, "resources/read", copyParams(params))
+	h.forwardTo(s, id, server, "resources/read", copyParams(params))
+}
+
+// forwardTo sends a session's request to a server the way tool calls go,
+// so the server can ask the session things meanwhile (or answer
+// input_required).
+func (h *Hub) forwardTo(s *Session, id any, server, method string, params map[string]any) {
+	srv := h.server(server)
+	if srv == nil || !srv.Enabled() {
+		s.send(protocol.Error(id, protocol.InvalidParams, server+" isn't in mcp-hub any more"))
+		return
+	}
+	if err := srv.forward(s, id, method, params); err != nil {
+		s.send(protocol.Error(id, protocol.InternalError, err.Error()))
+	}
 }
 
 func (h *Hub) getPrompt(s *Session, id any, params map[string]any) {
@@ -245,7 +268,7 @@ func (h *Hub) getPrompt(s *Session, id any, params map[string]any) {
 	}
 	p := copyParams(params)
 	p["name"] = route.tool
-	h.relay(s, id, route.server, "prompts/get", p)
+	h.forwardTo(s, id, route.server, "prompts/get", p)
 }
 
 // complete routes completion/complete by its ref: a prompt by its hub
@@ -285,12 +308,29 @@ func (h *Hub) complete(s *Session, id any, params map[string]any) {
 }
 
 func (h *Hub) subscribe(s *Session, id any, params map[string]any, on bool) {
-	uri := uriParam(params)
+	var err *protocol.RPCError
+	if on {
+		err = h.addSub(s, uriParam(params))
+	} else {
+		err = h.removeSub(s, uriParam(params))
+	}
+	if err != nil {
+		s.send(protocol.Error(id, err.Code, err.Message))
+		return
+	}
+	s.send(protocol.Result(id, map[string]any{}))
+}
+
+func (h *Hub) addSub(s *Session, uri string) *protocol.RPCError    { return h.setSub(s, uri, true) }
+func (h *Hub) removeSub(s *Session, uri string) *protocol.RPCError { return h.setSub(s, uri, false) }
+
+// setSub adds or removes a session's subscription to uri. The server
+// hears about the first subscriber and the last to leave: an older server
+// by resources/subscribe, a modern one by its listen stream reopening.
+func (h *Hub) setSub(s *Session, uri string, on bool) *protocol.RPCError {
 	server := h.catalog().resources.serverFor(uri)
 	if server == "" {
-		e := resourceNotFound(uri)
-		s.send(protocol.Error(id, e.Code, e.Message))
-		return
+		return resourceNotFound(s, uri)
 	}
 	key := resourceKey{server, uri}
 	h.resMu.Lock()
@@ -310,20 +350,23 @@ func (h *Hub) subscribe(s *Session, id any, params map[string]any, on bool) {
 	}
 	after := len(h.resSubs[key])
 	h.resMu.Unlock()
-	// The server hears about the first subscriber and the last to leave.
 	if (on && before == 0 && after > 0) || (!on && before > 0 && after == 0) {
-		method := "resources/unsubscribe"
-		if on {
-			method = "resources/subscribe"
-		}
-		if srv := h.server(server); srv != nil && supportsSubscribe(srv) {
+		srv := h.server(server)
+		switch {
+		case srv == nil:
+		case srv.modern.Load():
+			srv.relisten()
+		case supportsSubscribe(srv):
+			method := "resources/unsubscribe"
+			if on {
+				method = "resources/subscribe"
+			}
 			if _, err := srv.requestFor(s.ID, method, map[string]any{"uri": uri}); err != nil {
-				s.send(protocol.Error(id, err.Code, err.Message))
-				return
+				return err
 			}
 		}
 	}
-	s.send(protocol.Result(id, map[string]any{}))
+	return nil
 }
 
 func supportsSubscribe(srv *Server) bool {
@@ -352,6 +395,10 @@ func (h *Hub) dropSubscriptions(session int64) {
 	for _, key := range gone {
 		go func() {
 			srv := h.server(key.server)
+			if srv != nil && srv.modern.Load() {
+				srv.relisten()
+				return
+			}
 			if srv == nil || !supportsSubscribe(srv) {
 				return
 			}
@@ -399,8 +446,14 @@ func (h *Hub) resourceUpdated(server, uri string, msg map[string]any) {
 		ids = append(ids, id)
 	}
 	h.resMu.Unlock()
+	params := protocol.Params(msg)
 	for _, id := range ids {
-		if s := h.session(id); s != nil {
+		s := h.session(id)
+		switch {
+		case s == nil:
+		case s.modern.Load():
+			s.resourceUpdated(uri, params)
+		default:
 			s.send(msg)
 		}
 	}

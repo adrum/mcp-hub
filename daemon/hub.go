@@ -90,6 +90,10 @@ type Hub struct {
 	// Resource subscriptions: which sessions want updates for a URI.
 	resMu   sync.Mutex
 	resSubs map[resourceKey]map[int64]bool
+	// Calls parked while a modern session answers an older server's
+	// question, by token.
+	parkMu sync.Mutex
+	parked map[string]parked
 	// Tasks sessions created, by task id.
 	taskMu sync.Mutex
 	tasks  map[string]taskOwner
@@ -179,7 +183,7 @@ func Run(ctx context.Context, opts Options) error {
 	inode := socketInode(l.Socket)
 	h := &Hub{
 		opts: opts, startedAt: nowSecs(), servers: map[string]*Server{}, cfg: &config.Config{},
-		sessionMap: map[int64]*Session{}, resSubs: map[resourceKey]map[int64]bool{}, tasks: map[string]taskOwner{}, catChanged: make(chan struct{}), lastActive: time.Now(),
+		sessionMap: map[int64]*Session{}, resSubs: map[resourceKey]map[int64]bool{}, tasks: map[string]taskOwner{}, parked: map[string]parked{}, catChanged: make(chan struct{}), lastActive: time.Now(),
 		local: &LocalSkills{Skills: map[string]*LocalSkill{}}, subs: map[*protocol.Conn]bool{},
 	}
 	h.cat = buildCatalog(nil, nil, h.skillDisabled)
@@ -474,12 +478,7 @@ func (h *Hub) rebuildCatalog() {
 		h.broadcast("notifications/prompts/list_changed")
 	}
 	if toolsChanged {
-		msg := protocol.Notification("notifications/tools/list_changed", map[string]any{})
-		for _, s := range h.sessions() {
-			if s.initialized.Load() {
-				s.send(msg)
-			}
-		}
+		h.broadcast("notifications/tools/list_changed")
 	}
 	if skillsChanged {
 		msg := protocol.Notification("notifications/skills/list_changed", map[string]any{})
@@ -582,7 +581,7 @@ func (h *Hub) serveConn(c *protocol.Conn) {
 }
 
 func (h *Hub) serveSession(c *protocol.Conn, ctx map[string]any) {
-	s := &Session{ID: h.nextSession.Add(1), ConnectedAt: nowSecs(), out: c, context: ctx, upstream: map[string]upstream{}}
+	s := &Session{ID: h.nextSession.Add(1), ConnectedAt: nowSecs(), out: c, context: ctx, upstream: map[string]upstream{}, listens: map[string]listenFilter{}}
 	h.mu.Lock()
 	h.sessionMap[s.ID] = s
 	h.lastActive = time.Now()
@@ -618,6 +617,7 @@ func (h *Hub) serveSession(c *protocol.Conn, ctx map[string]any) {
 	}
 	h.dropSubscriptions(s.ID)
 	h.dropTasks(s.ID)
+	h.dropParked(s.ID)
 	s.close()
 	info := s.info()
 	logf("mcp-hub: session %d ended (cwd %s)", s.ID, info.Cwd)

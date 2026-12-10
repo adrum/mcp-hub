@@ -8,8 +8,10 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -74,8 +76,12 @@ type rpcResult struct {
 type pending struct {
 	// A session's request (tools/call, or a task request): the reply goes
 	// straight back to it.
-	call    bool
-	method  string
+	call   bool
+	method string
+	// params as sent, to retry after input_required.
+	params map[string]any
+	// listen is the subscriptions/listen stream (its reply only ends it).
+	listen  bool
 	session int64
 	origID  any
 	token   string
@@ -117,6 +123,11 @@ type Server struct {
 	users        map[int64]bool
 	priming      bool
 	primeFailed  bool
+	// modern: it speaks 2026-07-28 (see modern.go); probeKilled: it died
+	// when probed, so it starts with initialize.
+	modern      atomic.Bool
+	probeKilled bool
+	listenID    int64
 
 	writeMu  sync.Mutex
 	writer   io.WriteCloser
@@ -315,23 +326,38 @@ func (s *Server) start(gen uint64) error {
 		return err
 	}
 
-	init, rerr := s.request(gen, "initialize", map[string]any{
-		"protocolVersion": childProtocol,
-		// No roots: a shared server has no single project. Sampling and
-		// elicitation go to the session whose call is running.
-		// MCP Apps is declared so servers offer their UI; clients that
-		// don't render it are shielded by the hub (see apps.go).
-		"capabilities": map[string]any{
-			"sampling": map[string]any{}, "elicitation": map[string]any{},
-			"extensions": map[string]any{AppsExtension: appsCapability()},
-		},
-		"clientInfo": map[string]any{"name": "mcp-hub", "version": s.hub.opts.Version},
-	}, startTimeout)
-	if rerr != nil {
-		return errors.New(rerr.Message)
+	// A modern (2026-07-28) server answers server/discover and needs no
+	// handshake; an older one gets initialize. Remote servers speak the
+	// older Streamable HTTP for now.
+	var init map[string]any
+	s.modern.Store(false)
+	if spec.URL == "" && !s.knownLegacy() {
+		d, err := s.probe(gen)
+		if err != nil {
+			return err
+		}
+		if d != nil {
+			init = initFromDiscover(d)
+			s.modern.Store(true)
+		}
 	}
-	if err := s.send(gen, protocol.Notification("notifications/initialized", map[string]any{})); err != nil {
-		return err
+	if init == nil {
+		var rerr *protocol.RPCError
+		init, rerr = s.request(gen, "initialize", map[string]any{
+			"protocolVersion": childProtocol,
+			// No roots: a shared server has no single project. Sampling and
+			// elicitation go to the session whose call is running. MCP Apps
+			// is declared so servers offer their UI; clients that don't
+			// render it are shielded by the hub (see apps.go).
+			"capabilities": hubClientCapabilities(),
+			"clientInfo":   s.clientInfo(),
+		}, startTimeout)
+		if rerr != nil {
+			return errors.New(rerr.Message)
+		}
+		if err := s.send(gen, protocol.Notification("notifications/initialized", map[string]any{})); err != nil {
+			return err
+		}
 	}
 	tools, rerr := s.pages(gen, "tools/list", "tools", nil, startTimeout)
 	if rerr != nil {
@@ -361,7 +387,11 @@ func (s *Server) start(gen uint64) error {
 		logf("[%s] ready with %d tools", s.Name, len(entry.Tools))
 	}
 	s.hub.rebuildCatalog()
-	s.hub.resubscribe(s, gen)
+	if s.modern.Load() {
+		s.listen(gen)
+	} else {
+		s.hub.resubscribe(s, gen)
+	}
 	return nil
 }
 
@@ -557,6 +587,9 @@ func (s *Server) request(gen uint64, method string, params map[string]any, timeo
 	if params == nil {
 		params = map[string]any{}
 	}
+	if s.modern.Load() && method != "server/discover" {
+		params = s.stamp(params)
+	}
 	if err := s.send(gen, protocol.Request(id, method, params)); err != nil {
 		s.mu.Lock()
 		delete(s.pending, id)
@@ -685,7 +718,10 @@ func (s *Server) forward(session *Session, origID any, method string, params map
 			m["progressToken"] = token
 			p["_meta"] = m
 		}
-		s.pending[id] = &pending{call: true, method: method, session: session.ID, origID: origID, token: token}
+		s.pending[id] = &pending{call: true, method: method, params: p, session: session.ID, origID: origID, token: token}
+		if s.modern.Load() {
+			p = s.stamp(p)
+		}
 		s.lastUsed = time.Now()
 		s.lastCall = nowSecs()
 		s.users[session.ID] = true
@@ -707,6 +743,33 @@ func (s *Server) forward(session *Session, origID any, method string, params map
 		return nil
 	}
 	return fmt.Errorf("%s keeps stopping; try again", s.Name)
+}
+
+// onlyCall is the session's one call running here, if it has exactly one.
+func (s *Server) onlyCall(session int64) (int64, any, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	found, n := int64(0), 0
+	var orig any
+	for id, p := range s.pending {
+		if p.call && p.session == session {
+			found, orig = id, p.origID
+			n++
+		}
+	}
+	return found, orig, n == 1
+}
+
+// adopt moves a parked call's eventual reply to the session's retry.
+func (s *Server) adopt(gen uint64, pendingID, session int64, origID any) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.pending[pendingID]
+	if !ok || s.live != gen || p.session != session {
+		return false
+	}
+	p.origID = origID
+	return true
 }
 
 // cancel: the session cancelled its call origID. Tell the child, and drop
@@ -823,8 +886,8 @@ func (s *Server) onMessage(gen uint64, msg map[string]any) {
 		s.lastUsed = time.Now()
 		s.mu.Unlock()
 		switch {
-		case p == nil:
-			// Cancelled, or its session left.
+		case p == nil, p.listen:
+			// Cancelled, or its session left; or the listen stream ended.
 		case p.call:
 			s.hub.changedSoon()
 			if p.method == "tools/call" {
@@ -835,10 +898,16 @@ func (s *Server) onMessage(gen uint64, msg map[string]any) {
 					s.hub.recordTask(id, s.Name, p.session)
 				}
 			}
-			msg["id"] = p.origID
-			if sess := s.hub.session(p.session); sess != nil {
-				sess.send(msg)
+			sess := s.hub.session(p.session)
+			if sess == nil {
+				return
 			}
+			if r, ok := inputRequired(msg); ok && !sess.modern.Load() && slices.Contains(mrtrMethods, p.method) {
+				go s.fulfill(sess, p, r)
+				return
+			}
+			msg["id"] = p.origID
+			sess.send(msg)
 		default:
 			if e := protocol.ErrorOf(msg); e != nil {
 				p.internal <- rpcResult{err: e}
@@ -918,8 +987,19 @@ func (s *Server) onMessage(gen uint64, msg map[string]any) {
 		s.mu.Unlock()
 		if len(owners) == 1 {
 			for sid := range owners {
-				if sess := s.hub.session(sid); sess != nil {
+				sess := s.hub.session(sid)
+				if sess == nil {
+					break
+				}
+				if !sess.modern.Load() {
 					sess.forwardRequest(s, gen, id, msg)
+					return
+				}
+				// A modern session takes no requests: answer its call with
+				// input_required, if it has just the one here.
+				if pid, origID, ok := s.onlyCall(sid); ok {
+					params, _ := msg["params"].(map[string]any)
+					s.hub.park(s, gen, id, method, params, pid, sess, origID)
 					return
 				}
 			}
@@ -1019,11 +1099,20 @@ func (s *Server) scheduleRestart(d time.Duration, gen uint64) {
 // failPending answers what was waiting on a child that went away.
 func (s *Server) failPending(list []*pending, message string) {
 	for _, p := range list {
-		if p.call {
-			if sess := s.hub.session(p.session); sess != nil {
-				sess.send(protocol.ToolError(p.origID, message))
+		switch {
+		case p.listen:
+			// Nobody waits on the listen stream.
+		case p.call:
+			sess := s.hub.session(p.session)
+			if sess == nil {
+				continue
 			}
-		} else {
+			if p.method == "tools/call" {
+				sess.send(protocol.ToolError(p.origID, message))
+			} else {
+				sess.send(protocol.Error(p.origID, protocol.InternalError, message))
+			}
+		default:
 			p.internal <- rpcResult{err: internalErr(message)}
 		}
 	}

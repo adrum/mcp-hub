@@ -29,6 +29,8 @@ type upstream struct {
 	server  *Server
 	gen     uint64
 	childID any
+	// reply, when set, takes the session's answer instead (the hub asked).
+	reply chan map[string]any
 }
 
 // Session is one connected agent.
@@ -46,9 +48,18 @@ type Session struct {
 	apps     atomic.Bool
 	upstream map[string]upstream
 	nextUp   atomic.Int64
+	// modern: it speaks 2026-07-28 (see sessions2026.go); listens are its
+	// subscriptions/listen streams.
+	modern  atomic.Bool
+	listens map[string]listenFilter
 }
 
-func (s *Session) send(m any) { s.out.Write(m) }
+func (s *Session) send(m any) {
+	if s.modern.Load() {
+		m = withResultType(m)
+	}
+	s.out.Write(m)
+}
 
 func (s *Session) setContext(ctx map[string]any) {
 	s.mu.Lock()
@@ -76,7 +87,7 @@ func (s *Session) info() protocol.SessionInfo {
 func (s *Session) forwardRequest(server *Server, gen uint64, childID any, msg map[string]any) {
 	key := fmt.Sprintf("mcp-hub-%s-%d", server.Name, s.nextUp.Add(1))
 	s.mu.Lock()
-	s.upstream[key] = upstream{server, gen, childID}
+	s.upstream[key] = upstream{server: server, gen: gen, childID: childID}
 	s.mu.Unlock()
 	out := map[string]any{}
 	for k, v := range msg {
@@ -113,6 +124,10 @@ func (s *Session) close() {
 	s.upstream = map[string]upstream{}
 	s.mu.Unlock()
 	for _, u := range ups {
+		if u.reply != nil {
+			u.reply <- protocol.Error(nil, protocol.InternalError, "the session disconnected")
+			continue
+		}
 		u.server.answer(u.gen, protocol.Error(u.childID, protocol.InternalError, "the session that was asked disconnected"))
 	}
 }
@@ -162,7 +177,17 @@ func (h *Hub) handle(s *Session, msg map[string]any) {
 	kind, method, id := protocol.Classify(msg)
 	switch kind {
 	case protocol.KindRequest:
+		s.noteMeta(params)
+		if rs, ok := params["requestState"].(string); ok && strings.HasPrefix(rs, parkPrefix) && slices.Contains(mrtrMethods, method) {
+			go h.resume(s, id, params)
+			return
+		}
 		switch method {
+		case "server/discover":
+			s.modern.Store(true)
+			s.send(protocol.Result(id, h.discoverResult()))
+		case "subscriptions/listen":
+			h.listen(s, id, params)
 		case "initialize":
 			s.mu.Lock()
 			s.client, _ = params["clientInfo"].(map[string]any)
@@ -245,7 +270,7 @@ func (h *Hub) handle(s *Session, msg map[string]any) {
 			s.setContext(params)
 			h.changedSoon()
 		case "notifications/cancelled":
-			if rid, ok := params["requestId"]; ok {
+			if rid, ok := params["requestId"]; ok && !h.unlisten(s, rid) {
 				h.cancel(s.ID, rid, params["reason"])
 			}
 		case "notifications/initialized":
@@ -257,7 +282,9 @@ func (h *Hub) handle(s *Session, msg map[string]any) {
 		u, ok := s.upstream[key]
 		delete(s.upstream, key)
 		s.mu.Unlock()
-		if ok {
+		if ok && u.reply != nil {
+			u.reply <- msg
+		} else if ok {
 			reply := map[string]any{}
 			for k, v := range msg {
 				reply[k] = v
@@ -306,14 +333,23 @@ func (h *Hub) callTool(s *Session, id any, params map[string]any) {
 		}
 	}
 	if !ok {
-		// A server that couldn't start can't list its tools: say why.
+		// A server that couldn't start can't list its tools: try it now,
+		// and say why if it still can't.
 		for _, srv := range h.serverList() {
-			st := srv.snapshot()
-			if st.Tools == nil && st.LastError != "" && strings.HasPrefix(name, Sanitize(srv.Name)+"_") {
-				s.send(protocol.ToolError(id, fmt.Sprintf("%s isn't available: %s", srv.Name, st.LastError)))
+			if srv.Info() != nil || !srv.Enabled() || !strings.HasPrefix(name, Sanitize(srv.Name)+"_") {
+				continue
+			}
+			if err := srv.ensureRunning(); err != nil {
+				s.send(protocol.ToolError(id, fmt.Sprintf("%s isn't available: %v", srv.Name, err)))
 				return
 			}
+			h.rebuildCatalog()
+			if route, ok = h.catalog().Routes[name]; ok {
+				break
+			}
 		}
+	}
+	if !ok {
 		s.send(protocol.Error(id, protocol.InvalidParams, fmt.Sprintf("unknown tool %q; list the tools again", name)))
 		return
 	}

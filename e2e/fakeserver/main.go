@@ -32,6 +32,16 @@
 // completes with its result, sending notifications/tasks/status. Tool
 // ask_task asks the requestor (elicitation/create) once tasks/result is
 // waiting, and completes with the answer.
+//
+// --modern speaks only MCP 2026-07-28: it answers server/discover, refuses
+// initialize and any request without the version in _meta, adds
+// resultType to results, and sends list changes and resource updates only
+// on a subscriptions/listen stream that asked for them, tagged with its
+// id. Tool ask_mrtr answers input_required (an elicitation, requestState
+// "st1") and, retried with the answer, "hello <name>".
+// --exit-on-discover exits when asked server/discover (an older server
+// that can't take it). Tool ask_elicit (any era) asks elicitation/create
+// mid-call and replies with the answer.
 package main
 
 import (
@@ -60,6 +70,10 @@ type fake struct {
 	extras   bool
 	apps     bool
 	tasksOn  bool
+	modern   bool
+	exitDisc bool
+	listenID any
+	listenF  map[string]any
 	claim    bool
 	nextTask int
 	taskMap  map[string]*fakeTask
@@ -230,6 +244,8 @@ func main() {
 	extras := flag.Bool("resources", false, "")
 	apps := flag.Bool("apps", false, "")
 	tasks := flag.Bool("tasks", false, "")
+	modern := flag.Bool("modern", false, "")
+	exitDisc := flag.Bool("exit-on-discover", false, "")
 	claim := flag.Bool("claim-task-support", false, "")
 	spawnLog := flag.String("spawn-log", "", "")
 	flag.Parse()
@@ -243,6 +259,7 @@ func main() {
 	f := &fake{name: *name, prefix: *prefix, page: *page, out: bufio.NewWriter(os.Stdout), tools: list(*tools), asks: map[string]chan map[string]any{}}
 	f.extras, f.subs, f.apps = *extras, map[string]bool{}, *apps
 	f.tasksOn, f.taskMap, f.claim = *tasks, map[string]*fakeTask{}, *claim
+	f.modern, f.exitDisc = *modern, *exitDisc
 	if f.extras {
 		f.extraRes = []string{"fake://" + *name + "/readme"}
 	}
@@ -276,6 +293,20 @@ func (f *fake) handle(msg map[string]any, instructions string) {
 	}
 	result := func(r any) { f.send(map[string]any{"jsonrpc": "2.0", "id": id, "result": r}) }
 	uri, _ := params["uri"].(string)
+	if method == "server/discover" && f.exitDisc {
+		os.Exit(4)
+	}
+	if f.modern && method != "" {
+		if f.handleModern(id, method, params, instructions) {
+			return
+		}
+		result = func(r any) {
+			if m, ok := r.(map[string]any); ok {
+				m["resultType"] = "complete"
+			}
+			f.send(map[string]any{"jsonrpc": "2.0", "id": id, "result": r})
+		}
+	}
 	switch {
 	case method == "initialize":
 		cc, _ := params["capabilities"].(map[string]any)
@@ -538,6 +569,93 @@ func (f *fake) startTask(params map[string]any) map[string]any {
 	return t.state()
 }
 
+// notify sends a notification; a modern server sends it only on a listen
+// stream that asked for it (flag, or uri among its resources), tagged.
+func (f *fake) notify(method string, params map[string]any, flag, uri string) {
+	if !f.modern {
+		f.send(map[string]any{"jsonrpc": "2.0", "method": method, "params": params})
+		return
+	}
+	f.mu.Lock()
+	filter, sub := f.listenF, f.listenID
+	f.mu.Unlock()
+	if filter == nil {
+		return
+	}
+	wanted := flag != "" && filter[flag] == true
+	if uri != "" {
+		l, _ := filter["resourceSubscriptions"].([]any)
+		for _, x := range l {
+			if x == uri {
+				wanted = true
+			}
+		}
+	}
+	if !wanted {
+		return
+	}
+	p := map[string]any{"_meta": map[string]any{"io.modelcontextprotocol/subscriptionId": sub}}
+	for k, v := range params {
+		p[k] = v
+	}
+	f.send(map[string]any{"jsonrpc": "2.0", "method": method, "params": p})
+}
+
+// handleModern answers what's different in 2026-07-28; false lets the
+// usual handling go on.
+func (f *fake) handleModern(id any, method string, params map[string]any, instructions string) bool {
+	fail := func(code int, msg string) {
+		f.send(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": code, "message": msg}})
+	}
+	meta, _ := params["_meta"].(map[string]any)
+	if meta["io.modelcontextprotocol/protocolVersion"] != "2026-07-28" {
+		fail(-32602, "missing io.modelcontextprotocol/protocolVersion in _meta")
+		return true
+	}
+	switch method {
+	case "initialize":
+		fail(-32601, "method not found")
+	case "server/discover":
+		caps := map[string]any{"tools": map[string]any{"listChanged": true}, "resources": map[string]any{"listChanged": true}}
+		f.send(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{
+			"resultType": "complete", "supportedVersions": []any{"2026-07-28"}, "capabilities": caps,
+			"instructions": instructions, "ttlMs": 0, "cacheScope": "private",
+			"_meta": map[string]any{"io.modelcontextprotocol/serverInfo": map[string]any{"name": f.name, "version": "2.0.0"}}}})
+	case "subscriptions/listen":
+		filter, _ := params["notifications"].(map[string]any)
+		f.mu.Lock()
+		f.listenID, f.listenF = id, filter
+		f.mu.Unlock()
+		fmt.Fprintf(os.Stderr, "listen %v\n", filter["resourceSubscriptions"])
+		f.send(map[string]any{"jsonrpc": "2.0", "method": "notifications/subscriptions/acknowledged",
+			"params": map[string]any{"_meta": map[string]any{"io.modelcontextprotocol/subscriptionId": id}, "notifications": filter}})
+	case "tools/call":
+		if params["name"] != "ask_mrtr" {
+			return false
+		}
+		answers, _ := params["inputResponses"].(map[string]any)
+		if answers == nil || params["requestState"] != "st1" {
+			f.send(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"resultType": "input_required",
+				"inputRequests": map[string]any{"q": map[string]any{"method": "elicitation/create", "params": map[string]any{"message": "name?", "requestedSchema": map[string]any{"type": "object"}}}},
+				"requestState":  "st1"}})
+			return true
+		}
+		name, _ := dig(answers, "q", "content", "name").(string)
+		f.send(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"resultType": "complete", "content": []any{map[string]any{"type": "text", "text": "hello " + name}}}})
+	default:
+		return false
+	}
+	return true
+}
+
+func dig(v any, path ...string) any {
+	for _, p := range path {
+		m, _ := v.(map[string]any)
+		v = m[p]
+	}
+	return v
+}
+
 func (f *fake) call(id any, params map[string]any) {
 	tool, _ := params["name"].(string)
 	args, _ := params["arguments"].(map[string]any)
@@ -570,11 +688,11 @@ func (f *fake) call(id any, params map[string]any) {
 		f.mu.Lock()
 		f.extraRes = append(f.extraRes, u)
 		f.mu.Unlock()
-		f.send(map[string]any{"jsonrpc": "2.0", "method": "notifications/resources/list_changed"})
+		f.notify("notifications/resources/list_changed", map[string]any{}, "resourcesListChanged", "")
 		f.reply(id, "ok")
 	case "touch":
 		u, _ := args["uri"].(string)
-		f.send(map[string]any{"jsonrpc": "2.0", "method": "notifications/resources/updated", "params": map[string]any{"uri": u}})
+		f.notify("notifications/resources/updated", map[string]any{"uri": u}, "", u)
 		f.reply(id, "ok")
 	case "whoami":
 		f.reply(id, strconv.Itoa(os.Getpid()))
@@ -590,6 +708,21 @@ func (f *fake) call(id any, params map[string]any) {
 		case answer := <-ch:
 			b, _ := json.Marshal(answer)
 			f.reply(id, string(b))
+		case <-time.After(10 * time.Second):
+			f.reply(id, "no answer")
+		}
+	case "ask_elicit":
+		f.mu.Lock()
+		f.nextAsk++
+		askID := fmt.Sprintf("ask-%d", f.nextAsk)
+		ch := make(chan map[string]any, 1)
+		f.asks[askID] = ch
+		f.mu.Unlock()
+		f.send(map[string]any{"jsonrpc": "2.0", "id": askID, "method": "elicitation/create", "params": map[string]any{"message": "name?", "requestedSchema": map[string]any{"type": "object"}}})
+		select {
+		case answer := <-ch:
+			b, _ := json.Marshal(answer["result"])
+			f.reply(id, "answered "+string(b))
 		case <-time.After(10 * time.Second):
 			f.reply(id, "no answer")
 		}
@@ -613,7 +746,7 @@ func (f *fake) call(id any, params map[string]any) {
 			f.skills = names
 		}
 		f.mu.Unlock()
-		f.send(map[string]any{"jsonrpc": "2.0", "method": "notifications/" + key + "/list_changed"})
+		f.notify("notifications/"+key+"/list_changed", map[string]any{}, "toolsListChanged", "")
 		f.reply(id, "ok")
 	default:
 		f.reply(id, "called "+tool)
