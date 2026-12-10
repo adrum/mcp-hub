@@ -1,0 +1,121 @@
+package e2e
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func writeJSONFile(t *testing.T, path, body string) {
+	t.Helper()
+	os.MkdirAll(filepath.Dir(path), 0o755)
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Claude Desktop, Cursor and VS Code keep their servers in JSON files: the
+// hub lists, adds, removes and moves them there, keeping the files' other
+// settings and order, and won't rewrite a file with comments.
+func TestFileAgentsAreManaged(t *testing.T) {
+	e := newEnv(t)
+	for _, app := range []string{"Claude", "Cursor", "Visual Studio Code"} {
+		os.MkdirAll(filepath.Join(e.userHome(), "Applications", app+".app"), 0o755)
+	}
+	support := filepath.Join(e.userHome(), "Library", "Application Support")
+	desktop := filepath.Join(support, "Claude", "claude_desktop_config.json")
+	cursor := filepath.Join(e.userHome(), ".cursor", "mcp.json")
+	vscode := filepath.Join(support, "Code", "User", "mcp.json")
+	writeJSONFile(t, desktop, `{"globalShortcut": "Cmd+Space", "mcpServers": {"tools": {"command": "`+fakeBin+`", "args": ["--name", "tools"]}}}`)
+	toolsJSON, _ := json.Marshal(fakeBin)
+	writeJSONFile(t, cursor, `{
+  "mcpServers": {
+    "tools": {"command": `+string(toolsJSON)+`, "args": ["--name", "tools", "--tools", "a"]},
+    "docs": {"url": "https://example.com/mcp", "headers": {"X-Key": "k"}}
+  },
+  "zzz": 1
+}`)
+	writeJSONFile(t, vscode, `{
+  // my servers
+  "servers": {
+    "gh": {"type": "http", "url": "https://api.example.com/mcp/"},
+    "local": {"type": "stdio", "command": "/bin/echo", "args": ["hi"],},
+  },
+  "inputs": []
+}`)
+
+	if s := agentServers(e, "claude-desktop"); s["tools"]["command"] != fakeBin || s["tools"]["shareable"] != true {
+		t.Fatal(s)
+	}
+	cs := agentServers(e, "cursor")
+	if cs["docs"]["transport"] != "http" || dig(cs["docs"], "headers", "X-Key") != "k" || cs["tools"]["transport"] != "stdio" {
+		t.Fatal(cs)
+	}
+	vs := agentServers(e, "vscode")
+	if vs["gh"]["transport"] != "http" || dig(vs["local"], "args", 0) != "hi" {
+		t.Fatal(vs)
+	}
+
+	// Remote servers can't go in Claude Desktop's file.
+	if r := e.cli("agents", "servers", "add", "claude-desktop", "docs", "--url", "https://example.com/mcp"); !strings.Contains(r["error"].(string), "Connectors") {
+		t.Fatal(r)
+	}
+	// VS Code's file has comments: listed, never rewritten.
+	before, _ := os.ReadFile(vscode)
+	if r := e.cli("agents", "servers", "add", "vscode", "x", "--", "/bin/echo"); !strings.Contains(r["error"].(string), "comments") {
+		t.Fatal(r)
+	}
+	if after, _ := os.ReadFile(vscode); string(after) != string(before) {
+		t.Fatal("VS Code's file changed")
+	}
+	// An empty file has no servers (VS Code leaves one behind).
+	writeJSONFile(t, vscode, "")
+	if s := agentServers(e, "vscode"); len(s) != 0 {
+		t.Fatal(s)
+	}
+	writeJSONFile(t, vscode, `{"servers": {}, "inputs": []}`)
+	if r := e.cli("agents", "add", "vscode"); r["exitError"] != nil {
+		t.Fatal(r)
+	}
+	b, _ := os.ReadFile(vscode)
+	var vdoc map[string]any
+	json.Unmarshal(b, &vdoc)
+	if dig(vdoc, "servers", "mcp-hub", "type") != "stdio" || vdoc["inputs"] == nil {
+		t.Fatalf("VS Code entry: %s", b)
+	}
+
+	// Move Cursor's servers to the hub: the hub gets them, Cursor gets the
+	// hub, and its other settings stay where they were.
+	if r := e.cli("agents", "servers", "move", "cursor", "--all"); r["exitError"] != nil {
+		t.Fatal(r)
+	}
+	if e.serverState("tools") == nil || e.serverState("docs") == nil {
+		t.Fatal("not in the hub")
+	}
+	cs = agentServers(e, "cursor")
+	if cs["mcp-hub"]["isHub"] != true || cs["tools"] != nil || cs["docs"] != nil {
+		t.Fatal(cs)
+	}
+	b, _ = os.ReadFile(cursor)
+	if text := string(b); !strings.Contains(text, `"zzz": 1`) || strings.Index(text, "mcpServers") > strings.Index(text, "zzz") {
+		t.Fatalf("Cursor's file: %s", text)
+	}
+
+	// Claude Desktop: add the hub, remove the duplicate.
+	if r := e.cli("agents", "add", "claude-desktop"); r["exitError"] != nil {
+		t.Fatal(r)
+	}
+	e.cli("agents", "servers", "remove", "claude-desktop", "tools")
+	b, _ = os.ReadFile(desktop)
+	var ddoc map[string]any
+	json.Unmarshal(b, &ddoc)
+	if ddoc["globalShortcut"] != "Cmd+Space" || dig(ddoc, "mcpServers", "tools") != nil || dig(ddoc, "mcpServers", "mcp-hub", "command") == nil {
+		t.Fatalf("Claude Desktop's file: %s", b)
+	}
+	backups, _ := os.ReadDir(filepath.Join(e.home(), "Data", "backups"))
+	if len(backups) < 4 {
+		t.Fatalf("backups: %d", len(backups))
+	}
+}

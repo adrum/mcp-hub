@@ -128,8 +128,8 @@ func (a *app) agentsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "agents",
 		Short: "Connect agents to the hub and manage their own MCP servers",
-		Long: "Show the command any stdio MCP client runs to use the hub, and whether Claude Code and\n" +
-			"Codex have it. `agents servers` lists and changes the MCP servers they run themselves.",
+		Long: "Show the command any stdio MCP client runs to use the hub, and whether each agent\n" +
+			"(Claude Code, Codex, Claude Desktop, Cursor, VS Code) has it. `agents servers` lists and changes the MCP servers they run themselves.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			rep := protocol.AgentsReport{Command: a.ShimCommand, Agents: []protocol.AgentInfo{}}
@@ -169,7 +169,7 @@ func (a *app) agentsCmd() *cobra.Command {
 		return protocol.AgentServer{Name: a.ServerName, Transport: "stdio", Command: a.ShimCommand[0], Args: a.ShimCommand[1:]}
 	}
 	add := &cobra.Command{
-		Use:   "add claude-code|codex",
+		Use:   "add " + agents.IDs,
 		Short: "Add the hub to an agent for all your projects (user scope)",
 		Long: "Add MCP Hub to the agent through its own CLI. Move the servers the hub now runs out of\n" +
 			"the agent with `agents servers move`.",
@@ -190,11 +190,14 @@ func (a *app) agentsCmd() *cobra.Command {
 				return err
 			}
 			msg := "Added the hub to " + ag.Name() + " for all your projects"
+			if ag.ID() == agents.ClaudeDesktop {
+				msg += "; quit and reopen Claude Desktop to load it"
+			}
 			return a.print(protocol.Edited{Message: msg}, func(w io.Writer) { fmt.Fprintln(w, msg) })
 		},
 	}
 	remove := &cobra.Command{
-		Use:   "remove claude-code|codex",
+		Use:   "remove " + agents.IDs,
 		Short: "Take the hub out of an agent (user scope)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {

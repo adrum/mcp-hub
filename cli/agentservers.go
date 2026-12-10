@@ -122,11 +122,12 @@ func asConfig(s protocol.AgentServer) config.Server {
 
 func (a *app) agentServersCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "servers [claude-code|codex]",
+		Use:   "servers [" + agents.IDs + "]",
 		Short: "List and change the MCP servers your agents run themselves",
-		Long: "Each agent (Claude Code, Codex) has its own MCP servers besides MCP Hub. These\n" +
-			"commands list them, add, change and remove them through the agent's own CLI (`claude\n" +
-			"mcp`, `codex mcp`), backing up its config first, and move them to the hub.",
+		Long: "Each agent has its own MCP servers besides MCP Hub. These commands list them, add,\n" +
+			"change and remove them (Claude Code and Codex through their own CLIs, Claude Desktop,\n" +
+			"Cursor and VS Code in their config files), backing up the config first, and move them\n" +
+			"to the hub.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			list := agents.All()
@@ -141,7 +142,11 @@ func (a *app) agentServersCmd() *cobra.Command {
 			for _, ag := range list {
 				rep, err := a.agentReport(ag)
 				if err != nil {
-					return err
+					if len(list) == 1 {
+						return err
+					}
+					// One unreadable config doesn't hide the other agents.
+					rep.Error = err.Error()
 				}
 				reps = append(reps, rep)
 			}
@@ -152,6 +157,10 @@ func (a *app) agentServersCmd() *cobra.Command {
 						continue
 					}
 					fmt.Fprintf(w, "%s (%s)\n", rep.Name, rep.Config)
+					if rep.Error != "" {
+						fmt.Fprintf(w, "  can't read it: %s\n\n", rep.Error)
+						continue
+					}
 					tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 					for _, s := range rep.Servers {
 						what := s.URL

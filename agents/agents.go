@@ -1,7 +1,9 @@
-// Package agents reads and changes the MCP servers agents (Claude Code,
-// Codex) are configured with, through their own CLIs (`claude mcp`,
-// `codex mcp`), so their config files are only ever written by them. A copy
-// of the config is kept before each change.
+// Package agents reads and changes the MCP servers agents are configured
+// with. Claude Code and Codex are changed through their own CLIs (`claude
+// mcp`, `codex mcp`), so their config files are only ever written by them;
+// Claude Desktop, Cursor and VS Code have no such CLI, so their JSON files
+// are edited (see files.go). A copy of the config is kept before each
+// change.
 package agents
 
 import (
@@ -21,9 +23,15 @@ import (
 
 // IDs of the agents MCP Hub manages.
 const (
-	ClaudeCode = "claude-code"
-	Codex      = "codex"
+	ClaudeCode    = "claude-code"
+	Codex         = "codex"
+	ClaudeDesktop = "claude-desktop"
+	Cursor        = "cursor"
+	VSCode        = "vscode"
 )
+
+// IDs lists the agent ids, for help text.
+const IDs = "claude-code|codex|claude-desktop|cursor|vscode"
 
 // Server is one MCP server in an agent's config.
 type Server = protocol.AgentServer
@@ -32,7 +40,8 @@ type Server = protocol.AgentServer
 type Agent interface {
 	ID() string
 	Name() string
-	// CLI is the agent's command-line tool, or "" when it isn't installed.
+	// CLI is the agent's command-line tool (or, for an agent configured by
+	// file, its app), or "" when it isn't installed.
 	CLI() string
 	// ConfigFile is the config the agent's CLI writes (backed up first).
 	ConfigFile() string
@@ -48,12 +57,18 @@ func Get(id string) (Agent, error) {
 		return claudeCode{}, nil
 	case Codex:
 		return codex{}, nil
+	case ClaudeDesktop:
+		return claudeDesktop, nil
+	case Cursor:
+		return cursor, nil
+	case VSCode, "code":
+		return vscode, nil
 	}
-	return nil, fmt.Errorf("unknown agent %q (claude-code or codex)", id)
+	return nil, fmt.Errorf("unknown agent %q (%s)", id, strings.ReplaceAll(IDs, "|", ", "))
 }
 
 // All agents MCP Hub knows.
-func All() []Agent { return []Agent{claudeCode{}, codex{}} }
+func All() []Agent { return []Agent{claudeCode{}, codex{}, claudeDesktop, cursor, vscode} }
 
 func find(name string, candidates ...string) string {
 	home := config.Home()

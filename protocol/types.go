@@ -387,4 +387,6 @@ type AgentServers struct {
 	Servers   []AgentServer `json:"servers"`
 	// HubAdded: the agent has MCP Hub as a server.
 	HubAdded bool `json:"hubAdded"`
+	// Error says why its servers couldn't be read (the others still are).
+	Error string `json:"error,omitempty"`
 }
