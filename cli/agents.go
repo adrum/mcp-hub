@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/adrum/mcp-hub/agents"
 	"github.com/adrum/mcp-hub/config"
+	"github.com/adrum/mcp-hub/oauth"
 	"github.com/adrum/mcp-hub/protocol"
 )
 
@@ -242,6 +245,27 @@ func (a *app) configCmd() *cobra.Command {
 			})
 		},
 	}
+	cmd.AddCommand(&cobra.Command{
+		Use:   "client-metadata [URL]",
+		Short: "Print the OAuth client ID metadata document to serve at URL",
+		Long: "Authorization servers that support client ID metadata documents take MCP Hub's\n" +
+			"client id as a URL and read this document from it, instead of MCP Hub registering\n" +
+			"itself. Serve it over HTTPS at URL and point MCP Hub there with\n" +
+			"MCP_HUB_OAUTH_CLIENT_URL (or Options.OAuthClientURL when embedding).",
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			u := oauth.ClientMetadataURL
+			if len(args) == 1 {
+				u = args[0]
+			}
+			if !strings.HasPrefix(u, "https://") {
+				return errors.New("give the HTTPS URL the document will be served at")
+			}
+			doc := oauth.ClientMetadata(u)
+			b, _ := json.MarshalIndent(doc, "", "  ")
+			return a.print(doc, func(w io.Writer) { fmt.Fprintln(w, string(b)) })
+		},
+	})
 	return cmd
 }
 

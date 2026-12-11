@@ -58,6 +58,11 @@ type Options struct {
 	// Tokens keeps remote servers' OAuth sign-ins (default: the Keychain on
 	// macOS, else files under the layout's data folder).
 	Tokens oauth.Store
+	// OAuthClientURL is where MCP Hub's OAuth client ID metadata document
+	// is served (see `config client-metadata`); MCP_HUB_OAUTH_CLIENT_URL
+	// overrides it. Without one, MCP Hub registers itself with each
+	// authorization server.
+	OAuthClientURL string
 }
 
 func (o *Options) defaults() {
@@ -82,6 +87,11 @@ func (o *Options) defaults() {
 	}
 
 	skills.UserAgent = "mcp-hub/" + o.Version
+	oauth.UserAgent = "mcp-hub/" + o.Version
+	oauth.ClientMetadataURL = o.OAuthClientURL
+	if u := os.Getenv("MCP_HUB_OAUTH_CLIENT_URL"); u != "" {
+		oauth.ClientMetadataURL = u
+	}
 }
 
 func (a *app) skillsHome() skills.Home {

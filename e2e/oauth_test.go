@@ -28,6 +28,10 @@ type fakeOAuth struct {
 	issued     int
 	registered int
 	refreshes  int
+	// cimd: the authorization server takes client ID metadata documents,
+	// served at /client.json.
+	cimd       bool
+	cimdClient string
 }
 
 func (f *fakeOAuth) handler(t *testing.T) http.Handler {
@@ -41,7 +45,11 @@ func (f *fakeOAuth) handler(t *testing.T) http.Handler {
 	})
 	mux.HandleFunc("/.well-known/oauth-authorization-server/as", func(w http.ResponseWriter, r *http.Request) {
 		j(w, map[string]any{"issuer": f.base + "/as", "authorization_endpoint": f.base + "/as/authorize", "token_endpoint": f.base + "/as/token",
-			"registration_endpoint": f.base + "/as/register", "code_challenge_methods_supported": []string{"S256"}})
+			"registration_endpoint": f.base + "/as/register", "code_challenge_methods_supported": []string{"S256"},
+			"client_id_metadata_document_supported": f.cimd})
+	})
+	mux.HandleFunc("/client.json", func(w http.ResponseWriter, r *http.Request) {
+		j(w, map[string]any{"client_id": f.base + "/client.json", "client_name": "MCP Hub", "redirect_uris": []string{"http://127.0.0.1/callback"}, "token_endpoint_auth_method": "none"})
 	})
 	mux.HandleFunc("/as/register", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -57,6 +65,30 @@ func (f *fakeOAuth) handler(t *testing.T) http.Handler {
 	})
 	mux.HandleFunc("/as/authorize", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
+		if f.cimd {
+			// The client id is the document's URL; its redirect matches but
+			// for the loopback port (RFC 8252).
+			var doc struct {
+				ClientID     string   `json:"client_id"`
+				RedirectURIs []string `json:"redirect_uris"`
+			}
+			res, err := http.Get(q.Get("client_id"))
+			if err == nil {
+				json.NewDecoder(res.Body).Decode(&doc)
+				res.Body.Close()
+			}
+			u, _ := url.Parse(q.Get("redirect_uri"))
+			if doc.ClientID != q.Get("client_id") || u == nil || len(doc.RedirectURIs) == 0 || doc.RedirectURIs[0] != "http://"+u.Hostname()+u.Path {
+				http.Error(w, "bad client metadata document", http.StatusBadRequest)
+				return
+			}
+			f.mu.Lock()
+			f.cimdClient = q.Get("client_id")
+			f.challenge = q.Get("code_challenge")
+			f.mu.Unlock()
+			http.Redirect(w, r, q.Get("redirect_uri")+"?code=code-1&state="+url.QueryEscape(q.Get("state"))+"&iss="+url.QueryEscape(f.base+"/as"), http.StatusFound)
+			return
+		}
 		f.mu.Lock()
 		ok := q.Get("client_id") == "client-1" && len(f.redirects) == 1 && q.Get("redirect_uri") == f.redirects[0] &&
 			q.Get("resource") == f.base+"/mcp" && q.Get("code_challenge_method") == "S256" && q.Get("scope") == "mcp"
@@ -193,5 +225,25 @@ func TestOAuthSignIn(t *testing.T) {
 	}
 	if r := e.cli("servers", "login", "nothing"); r["error"] == nil {
 		t.Fatal("logged in to a server that isn't there")
+	}
+}
+
+// With a client ID metadata document URL set and an authorization server
+// that takes them, the URL is the client id and nothing is registered.
+func TestOAuthClientMetadataDocument(t *testing.T) {
+	f := &fakeOAuth{cimd: true}
+	srv := httptest.NewServer(f.handler(t))
+	defer srv.Close()
+	f.base = srv.URL
+	e := newEnv(t)
+	e.extra = []string{"MCP_HUB_OAUTH_CLIENT_URL=" + srv.URL + "/client.json"}
+	e.writeConfig(map[string]any{"name": "secure", "url": srv.URL + "/mcp"})
+	if r := e.cli("servers", "login", "secure"); r["exitError"] != nil {
+		t.Fatalf("login: %v", r)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.registered != 0 || f.cimdClient != srv.URL+"/client.json" {
+		t.Fatalf("registered %d times; client %q", f.registered, f.cimdClient)
 	}
 }

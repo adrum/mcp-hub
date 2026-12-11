@@ -65,6 +65,30 @@ type Metadata struct {
 	TokenEndpoint         string   `json:"tokenEndpoint"`
 	RegistrationEndpoint  string   `json:"registrationEndpoint,omitempty"`
 	Scopes                []string `json:"scopes,omitempty"`
+	// ClientMetadataDocuments: the authorization server takes a URL as the
+	// client id (client ID metadata documents), so no registration.
+	ClientMetadataDocuments bool `json:"clientMetadataDocuments,omitempty"`
+}
+
+// ClientMetadataURL is where MCP Hub's client ID metadata document is
+// served (see ClientMetadata). When it's set and an authorization server
+// supports such documents, it's the client id and nothing is registered;
+// otherwise MCP Hub registers itself (dynamic client registration).
+var ClientMetadataURL = ""
+
+// ClientMetadata is the client ID metadata document to serve at url.
+// Loopback redirects may use any port (RFC 8252), so the URIs carry none.
+func ClientMetadata(url string) map[string]any {
+	return map[string]any{
+		"client_id":                  url,
+		"client_name":                "MCP Hub",
+		"client_uri":                 "https://github.com/adrum/mcp-hub",
+		"redirect_uris":              []string{"http://127.0.0.1/callback", "http://localhost/callback"},
+		"grant_types":                []string{"authorization_code", "refresh_token"},
+		"response_types":             []string{"code"},
+		"token_endpoint_auth_method": "none",
+		"application_type":           "native",
+	}
 }
 
 var authParam = regexp.MustCompile(`([a-zA-Z_]+)="([^"]*)"`)
@@ -183,6 +207,7 @@ func Discover(ctx context.Context, serverURL, wwwAuthenticate string) (*Metadata
 		TokenEndpoint         string   `json:"token_endpoint"`
 		RegistrationEndpoint  string   `json:"registration_endpoint"`
 		CodeChallengeMethods  []string `json:"code_challenge_methods_supported"`
+		CIMD                  bool     `json:"client_id_metadata_document_supported"`
 	}
 	asFound := false
 	for _, u := range append(wellKnown(issuer, "oauth-authorization-server"), wellKnown(issuer, "openid-configuration")...) {
@@ -194,6 +219,7 @@ func Discover(ctx context.Context, serverURL, wwwAuthenticate string) (*Metadata
 	switch {
 	case asFound:
 		md.Issuer, md.AuthorizationEndpoint, md.TokenEndpoint, md.RegistrationEndpoint = as.Issuer, as.AuthorizationEndpoint, as.TokenEndpoint, as.RegistrationEndpoint
+		md.ClientMetadataDocuments = as.CIMD
 		if md.Issuer == "" {
 			md.Issuer = issuer
 		}
@@ -342,10 +368,15 @@ func Login(ctx context.Context, serverURL string, o LoginOptions) (*Token, error
 	if clientID == "" {
 		// Credentials belong to the authorization server that issued them,
 		// and the redirect they were registered with.
-		if p := o.Previous; p != nil && p.Issuer == md.Issuer && p.RedirectPort == actual && p.ClientID != "" {
-			clientID, secret = p.ClientID, p.ClientSecret
-		} else if clientID, secret, err = register(ctx, md, redirect); err != nil {
-			return nil, err
+		switch {
+		case md.ClientMetadataDocuments && ClientMetadataURL != "":
+			clientID = ClientMetadataURL
+		case o.Previous != nil && o.Previous.Issuer == md.Issuer && o.Previous.RedirectPort == actual && o.Previous.ClientID != "" && o.Previous.ClientID != ClientMetadataURL:
+			clientID, secret = o.Previous.ClientID, o.Previous.ClientSecret
+		default:
+			if clientID, secret, err = register(ctx, md, redirect); err != nil {
+				return nil, err
+			}
 		}
 	}
 

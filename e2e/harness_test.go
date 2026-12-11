@@ -57,6 +57,8 @@ type env struct {
 	root   string
 	daemon *exec.Cmd
 	done   chan struct{}
+	// extra environment for the CLI and daemon.
+	extra []string
 }
 
 func newEnv(t *testing.T) *env {
@@ -108,7 +110,7 @@ func (e *env) environ() []string {
 			out = append(out, kv)
 		}
 	}
-	return append(out,
+	return append(append(out,
 		// A private home: skills commands write to ~/.agents and ~/.claude;
 		// agent commands find the fake claude and codex in ~/.local/bin.
 		"HOME="+e.userHome(),
@@ -121,7 +123,7 @@ func (e *env) environ() []string {
 		// "opened" by following its redirects.
 		"MCP_HUB_TOKEN_STORE=file",
 		"MCP_HUB_OPEN=/usr/bin/curl -s -L -o /dev/null",
-	)
+	), e.extra...)
 }
 
 // fake is a config entry running the fake server.
