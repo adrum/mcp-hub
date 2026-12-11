@@ -16,15 +16,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os/exec"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -40,8 +37,22 @@ type Token struct {
 	TokenEndpoint string `json:"tokenEndpoint"`
 	ClientID      string `json:"clientId"`
 	ClientSecret  string `json:"clientSecret,omitempty"`
-	// RedirectPort is the loopback port the client was registered with.
-	RedirectPort int `json:"redirectPort,omitempty"`
+	// RedirectURI is the redirect the client was registered with;
+	// RedirectPort its loopback port, when it was MCP Hub's own listener.
+	RedirectURI  string `json:"redirectUri,omitempty"`
+	RedirectPort int    `json:"redirectPort,omitempty"`
+}
+
+// redirect is the redirect the client was registered with (older
+// sign-ins recorded only the loopback port).
+func (t *Token) redirect() string {
+	if t.RedirectURI != "" {
+		return t.RedirectURI
+	}
+	if t.RedirectPort != 0 {
+		return fmt.Sprintf("http://127.0.0.1:%d/callback", t.RedirectPort)
+	}
+	return ""
 }
 
 // Expired: no longer usable (or about to stop being).
@@ -306,6 +317,10 @@ type LoginOptions struct {
 	// Open shows the authorization URL to the user (the browser by
 	// default).
 	Open func(authURL string) error
+	// Redirect receives the authorization server's redirect, for an app
+	// that catches it at an address of its own; nil runs a loopback
+	// listener on 127.0.0.1.
+	Redirect Redirector
 	// Timeout for the user to finish in the browser (default 5 minutes).
 	Timeout time.Duration
 }
@@ -347,31 +362,33 @@ func Login(ctx context.Context, serverURL string, o LoginOptions) (*Token, error
 		o.Timeout = 5 * time.Minute
 	}
 
-	// The loopback redirect: the port the client was registered with, when
-	// there's one and it's free.
-	port := 0
-	if p := o.Previous; p != nil && p.Issuer == md.Issuer && o.ClientID == "" {
-		port = p.RedirectPort
-	}
-	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
-	if err != nil {
-		ln, err = net.Listen("tcp", "127.0.0.1:0")
+	// Where the authorization server sends the browser back: the caller's
+	// redirect, or a loopback listener on the port the client was registered
+	// with (when there's one and it's free).
+	red := o.Redirect
+	if red == nil {
+		port := 0
+		if p := o.Previous; p != nil && p.Issuer == md.Issuer && o.ClientID == "" {
+			port = p.RedirectPort
+		}
+		lb, err := newLoopback(port)
 		if err != nil {
 			return nil, err
 		}
+		defer lb.close()
+		red = lb
 	}
-	defer ln.Close()
-	actual := ln.Addr().(*net.TCPAddr).Port
-	redirect := fmt.Sprintf("http://127.0.0.1:%d/callback", actual)
+	redirect := red.URL()
 
 	clientID, secret := o.ClientID, o.ClientSecret
 	if clientID == "" {
 		// Credentials belong to the authorization server that issued them,
 		// and the redirect they were registered with.
 		switch {
-		case md.ClientMetadataDocuments && ClientMetadataURL != "":
+		case md.ClientMetadataDocuments && ClientMetadataURL != "" && o.Redirect == nil:
+			// The document lists the loopback redirects only.
 			clientID = ClientMetadataURL
-		case o.Previous != nil && o.Previous.Issuer == md.Issuer && o.Previous.RedirectPort == actual && o.Previous.ClientID != "" && o.Previous.ClientID != ClientMetadataURL:
+		case o.Previous != nil && o.Previous.Issuer == md.Issuer && o.Previous.redirect() == redirect && o.Previous.ClientID != "" && o.Previous.ClientID != ClientMetadataURL:
 			clientID, secret = o.Previous.ClientID, o.Previous.ClientSecret
 		default:
 			if clientID, secret, err = register(ctx, md, redirect); err != nil {
@@ -400,58 +417,29 @@ func Login(ctx context.Context, serverURL string, o LoginOptions) (*Token, error
 	}
 	authURL := md.AuthorizationEndpoint + sep + q.Encode()
 
-	type result struct {
-		code string
-		err  error
-	}
-	got := make(chan result, 1)
-	var once sync.Once
-	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/callback" {
-			http.NotFound(w, r)
-			return
-		}
-		v := r.URL.Query()
-		res := result{code: v.Get("code")}
-		switch {
-		case v.Get("state") != state:
-			res.err = errors.New("the sign-in came back with the wrong state; try again")
-		case v.Get("error") != "":
-			res.err = fmt.Errorf("the sign-in was refused: %s %s", v.Get("error"), v.Get("error_description"))
-		case v.Get("iss") != "" && v.Get("iss") != md.Issuer:
-			res.err = fmt.Errorf("the sign-in came back from %s, not %s", v.Get("iss"), md.Issuer)
-		case res.code == "":
-			res.err = errors.New("the sign-in came back without a code")
-		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		msg := "Signed in. You can close this tab and go back to MCP Hub."
-		if res.err != nil {
-			msg = res.err.Error()
-		}
-		fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><title>MCP Hub</title><body style="font:15px -apple-system,sans-serif;padding:3em;text-align:center">%s</body>`, html.EscapeString(msg))
-		once.Do(func() { got <- res })
-	})}
-	go srv.Serve(ln)
-	defer srv.Close()
-
 	if err := o.Open(authURL); err != nil {
 		return nil, fmt.Errorf("can't open the browser (%v); open this to sign in: %s", err, authURL)
 	}
-	var res result
-	select {
-	case res = <-got:
-	case <-time.After(o.Timeout):
-		return nil, errors.New("the sign-in wasn't finished in time")
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	wctx, cancel := context.WithTimeout(ctx, o.Timeout)
+	defer cancel()
+	v, err := red.Wait(wctx, state)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			return nil, errors.New("the sign-in wasn't finished in time")
+		}
+		return nil, err
 	}
-	if res.err != nil {
-		return nil, res.err
+	code, err := checkCallback(v, state, md.Issuer)
+	if err != nil {
+		return nil, err
 	}
-	t := &Token{Resource: md.Resource, Issuer: md.Issuer, TokenEndpoint: md.TokenEndpoint, ClientID: clientID, ClientSecret: secret, RedirectPort: actual}
+	t := &Token{Resource: md.Resource, Issuer: md.Issuer, TokenEndpoint: md.TokenEndpoint, ClientID: clientID, ClientSecret: secret, RedirectURI: redirect}
+	if lb, ok := red.(*loopback); ok {
+		t.RedirectPort = lb.port
+	}
 	form := url.Values{}
 	form.Set("grant_type", "authorization_code")
-	form.Set("code", res.code)
+	form.Set("code", code)
 	form.Set("redirect_uri", redirect)
 	form.Set("code_verifier", verifier)
 	if err := t.exchange(ctx, form); err != nil {

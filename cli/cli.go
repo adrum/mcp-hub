@@ -64,6 +64,9 @@ type Options struct {
 	// overrides it. Without one, MCP Hub registers itself with each
 	// authorization server.
 	OAuthClientURL string
+	// OAuthRedirect, when set, gives the redirect `servers login` uses (an
+	// app's own callback address); nil runs a loopback listener.
+	OAuthRedirect func() oauth.Redirector
 }
 
 func (o *Options) defaults() {

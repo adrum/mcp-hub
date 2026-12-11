@@ -80,9 +80,13 @@ func (a *app) serverLoginCmd() *cobra.Command {
 			}
 			store := a.tokens()
 			prev, _ := store.Get(s.URL)
-			t, err := oauth.Login(context.Background(), s.URL, oauth.LoginOptions{
+			o := oauth.LoginOptions{
 				Headers: s.Headers, ClientID: clientID, ClientSecret: clientSecret, Previous: prev, Open: opener(os.Stderr),
-			})
+			}
+			if a.OAuthRedirect != nil {
+				o.Redirect = a.OAuthRedirect()
+			}
+			t, err := oauth.Login(context.Background(), s.URL, o)
 			if errors.Is(err, oauth.ErrNotNeeded) {
 				msg := name + " doesn't ask for a sign-in"
 				return a.print(protocol.Edited{Message: msg}, func(w io.Writer) { fmt.Fprintln(w, msg) })
