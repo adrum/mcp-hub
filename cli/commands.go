@@ -209,7 +209,7 @@ func (a *app) serversCmd() *cobra.Command {
 	}
 	list := &cobra.Command{Use: "list", Short: "List servers: state, pid, memory, sessions, last call, tools", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error { return a.listServers() }}
-	cmd.AddCommand(list, a.serverAddCmd(), a.serverSetCmd(), a.serverRemoveCmd(),
+	cmd.AddCommand(list, a.serverAddCmd(), a.serverSetCmd(), a.serverRemoveCmd(), a.serverMoveCmd(),
 		a.serverEnableCmd(true), a.serverEnableCmd(false), a.serverRestartCmd(), a.serverShowCmd())
 	return cmd
 }

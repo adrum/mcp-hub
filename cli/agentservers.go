@@ -315,6 +315,125 @@ func (a *app) moveToHub(ag agents.Agent, s protocol.AgentServer) error {
 	return ag.Remove(s.Name)
 }
 
+// asAgentServer is a hub server as an agent would run it.
+func asAgentServer(s config.Server) protocol.AgentServer {
+	if s.URL != "" {
+		return protocol.AgentServer{Name: s.Name, Transport: "http", URL: s.URL, Headers: s.Headers, Enabled: true}
+	}
+	return protocol.AgentServer{Name: s.Name, Transport: "stdio", Command: s.Command, Args: s.Args, Env: s.Env, Cwd: s.Cwd, Enabled: true}
+}
+
+// moveToAgent gives an agent the hub's server (unless it already runs the
+// same thing) and, unless keep, takes it out of the hub.
+func (a *app) moveToAgent(ag agents.Agent, rep protocol.AgentServers, hs config.Server, keep bool) error {
+	have := false
+	for _, s := range rep.Servers {
+		if s.Name != hs.Name {
+			continue
+		}
+		if s.IsHub {
+			return fmt.Errorf("%s already names MCP Hub itself in %s", hs.Name, ag.Name())
+		}
+		if !config.SameLaunch(hs, asConfig(s)) {
+			return fmt.Errorf("%s already has a different server named %s; rename or remove one first", ag.Name(), hs.Name)
+		}
+		have = true
+	}
+	if !have {
+		if err := ag.Add(asAgentServer(hs)); err != nil {
+			return err
+		}
+	}
+	if keep {
+		return nil
+	}
+	name := hs.Name
+	if c, err := a.dial(); err == nil {
+		defer c.Close()
+		_, err = c.Edit(protocol.MethodServerRemove, map[string]any{"name": name})
+		return err
+	}
+	_, err := config.RemoveServer(a.layout().ConfigFile, name)
+	return err
+}
+
+func (a *app) serverMoveCmd() *cobra.Command {
+	var to string
+	keep := false
+	cmd := &cobra.Command{
+		Use:   "move NAME... --to AGENT",
+		Short: "Move hub servers back to an agent, to run there itself",
+		Long: "Add each server to the agent (" + strings.ReplaceAll(agents.IDs, "|", ", ") + ") as the hub runs it,\n" +
+			"backing up the agent's config first, then take it out of the hub. --keep leaves it in\n" +
+			"the hub too. The agent starts its own copy, so other agents stop getting it unless\n" +
+			"you keep it in the hub.",
+		Example: "  mcp-hub servers move sentry --to claude-code\n  mcp-hub servers move docs --to cursor --keep",
+		Args:    cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if to == "" {
+				return errors.New("say which agent with --to")
+			}
+			ag, err := agents.Get(to)
+			if err != nil {
+				return err
+			}
+			rep, err := a.agentReport(ag)
+			if err != nil {
+				return err
+			}
+			if !rep.Installed {
+				return fmt.Errorf("%s isn't installed", ag.Name())
+			}
+			cfg, err := config.Load(a.layout().ConfigFile)
+			if err != nil {
+				return err
+			}
+			if _, err := agents.Backup(ag, a.backupDir()); err != nil {
+				return fmt.Errorf("can't back up %s: %w", config.Tilde(ag.ConfigFile()), err)
+			}
+			results := []protocol.SkillResult{}
+			for _, name := range args {
+				r := protocol.SkillResult{Name: name, Status: "moved"}
+				if keep {
+					r.Status = "copied"
+				}
+				if hs, ok := cfg.Server(name); !ok {
+					r.Status, r.Error = "failed", "the hub has no server named "+name
+				} else if err := a.moveToAgent(ag, rep, hs, keep); err != nil {
+					r.Status, r.Error = "failed", err.Error()
+				}
+				results = append(results, r)
+			}
+			out := map[string]any{"results": results}
+			human := func(w io.Writer) {
+				for _, r := range results {
+					switch r.Status {
+					case "failed":
+						fmt.Fprintf(w, "✗ %s: %s\n", r.Name, r.Error)
+					case "copied":
+						fmt.Fprintf(w, "✓ %s now runs in %s too\n", r.Name, ag.Name())
+					default:
+						fmt.Fprintf(w, "✓ %s now runs in %s instead of the hub\n", r.Name, ag.Name())
+					}
+				}
+			}
+			var why []string
+			for _, r := range results {
+				if r.Status == "failed" {
+					why = append(why, r.Error)
+				}
+			}
+			if len(why) > 0 {
+				return a.failWith(strings.Join(why, "; "), out, human)
+			}
+			return a.print(out, human)
+		},
+	}
+	cmd.Flags().StringVar(&to, "to", "", "the agent: "+agents.IDs)
+	cmd.Flags().BoolVar(&keep, "keep", false, "keep it in the hub too")
+	return cmd
+}
+
 func (a *app) agentServerMoveCmd() *cobra.Command {
 	all := false
 	cmd := &cobra.Command{

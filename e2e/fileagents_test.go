@@ -91,7 +91,7 @@ func TestFileAgentsAreManaged(t *testing.T) {
 	if r := e.cli("agents", "servers", "move", "cursor", "--all"); r["exitError"] != nil {
 		t.Fatal(r)
 	}
-	if e.serverState("tools") == nil || e.serverState("docs") == nil {
+	if len(e.serverState("tools")) == 0 || len(e.serverState("docs")) == 0 {
 		t.Fatal("not in the hub")
 	}
 	cs = agentServers(e, "cursor")
@@ -117,5 +117,50 @@ func TestFileAgentsAreManaged(t *testing.T) {
 	backups, _ := os.ReadDir(filepath.Join(e.home(), "Data", "backups"))
 	if len(backups) < 4 {
 		t.Fatalf("backups: %d", len(backups))
+	}
+}
+
+// Hub servers move back to an agent: added there as the hub ran them, and
+// taken out of the hub unless kept.
+func TestServersMoveBackToAnAgent(t *testing.T) {
+	e := newEnv(t)
+	for _, app := range []string{"Claude", "Cursor"} {
+		os.MkdirAll(filepath.Join(e.userHome(), "Applications", app+".app"), 0o755)
+	}
+	tools := e.fake("tools", []string{"echo"})
+	tools["env"] = map[string]any{"K": "v"}
+	e.writeConfig(tools, map[string]any{"name": "docs", "url": "https://example.com/mcp", "headers": map[string]any{"X-Key": "k"}})
+
+	if r := e.cli("servers", "move", "tools", "--to", "cursor"); r["exitError"] != nil {
+		t.Fatal(r)
+	}
+	cs := agentServers(e, "cursor")
+	if cs["tools"]["command"] != fakeBin || dig(cs["tools"], "env", "K") != "v" {
+		t.Fatalf("in Cursor: %v", cs["tools"])
+	}
+	if len(e.serverState("tools")) != 0 {
+		t.Fatal("still in the hub")
+	}
+
+	// Claude Desktop can't take a remote server; nothing changes.
+	if r := e.cli("servers", "move", "docs", "--to", "claude-desktop"); r["exitError"] == nil {
+		t.Fatal(r)
+	}
+	if len(e.serverState("docs")) == 0 {
+		t.Fatal("docs left the hub after a failed move")
+	}
+	// --keep leaves it in the hub; a second move finds it already there.
+	for range 2 {
+		if r := e.cli("servers", "move", "docs", "--to", "cursor", "--keep"); r["exitError"] != nil {
+			t.Fatal(r)
+		}
+	}
+	if s := agentServers(e, "cursor")["docs"]; s["url"] != "https://example.com/mcp" || dig(s, "headers", "X-Key") != "k" || len(e.serverState("docs")) == 0 {
+		t.Fatalf("docs: %v", s)
+	}
+	// A different server of that name in the agent stops the move.
+	e.cli("servers", "add", "tools", "--command-line", "/bin/echo other")
+	if r := e.cli("servers", "move", "tools", "--to", "cursor"); r["exitError"] == nil || len(e.serverState("tools")) == 0 {
+		t.Fatalf("moved over a different server: %v", r)
 	}
 }
