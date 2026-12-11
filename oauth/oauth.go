@@ -82,7 +82,7 @@ func ClientMetadata(url string) map[string]any {
 	return map[string]any{
 		"client_id":                  url,
 		"client_name":                "MCP Hub",
-		"client_uri":                 "https://github.com/adrum/mcp-hub",
+		"client_uri":                 "https://austindrummond.com/apps/mcp-hub",
 		"redirect_uris":              []string{"http://127.0.0.1/callback", "http://localhost/callback"},
 		"grant_types":                []string{"authorization_code", "refresh_token"},
 		"response_types":             []string{"code"},
