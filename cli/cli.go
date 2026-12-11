@@ -153,7 +153,52 @@ func NewCommand(o Options) *cobra.Command {
 	if o.LaunchAgentLabel != "" {
 		root.AddCommand(a.installCmd(), a.uninstallCmd())
 	}
+	a.jsonErrors(root)
 	return root
+}
+
+// jsonErrors makes every command, under --json, print a failure as
+// {"error": "..."} on stdout and return an error the caller needn't print
+// again (see Shown), for apps that embed the command as well as Main.
+func (a *app) jsonErrors(c *cobra.Command) {
+	if run := c.RunE; run != nil {
+		c.RunE = func(cmd *cobra.Command, args []string) error {
+			err := run(cmd, args)
+			if err == nil || !a.json || Shown(err) {
+				return err
+			}
+			a.print(map[string]string{"error": err.Error()}, nil)
+			return &shownError{err.Error()}
+		}
+	}
+	if args := c.Args; args != nil {
+		c.Args = func(cmd *cobra.Command, in []string) error {
+			err := args(cmd, in)
+			if err != nil && a.json {
+				a.print(map[string]string{"error": err.Error()}, nil)
+				return &shownError{err.Error()}
+			}
+			return err
+		}
+	}
+	c.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
+		if a.json {
+			a.print(map[string]string{"error": err.Error()}, nil)
+			return &shownError{err.Error()}
+		}
+		return err
+	})
+	for _, sub := range c.Commands() {
+		a.jsonErrors(sub)
+	}
+}
+
+// Shown reports whether a command's error has already been printed (as
+// JSON under --json, or with its results), so an embedding app shouldn't
+// print it again; it should still exit non-zero.
+func Shown(err error) bool {
+	var shown *shownError
+	return errors.As(err, &shown)
 }
 
 // Main runs the command as a program and exits.
