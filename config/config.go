@@ -54,6 +54,9 @@ type Config struct {
 	DisabledSkills []string
 	// ServedSkills are the managed skills the hub serves over MCP.
 	ServedSkills []string
+	// SkillsStore is where managed skills live: "npx" (~/.agents/skills,
+	// the npx skills layout) or "" / "hub" (MCP Hub's own store).
+	SkillsStore string
 }
 
 // SkillServed says whether the hub serves a managed skill.
@@ -368,6 +371,7 @@ func Parse(text []byte) (*Config, error) {
 	if m, ok := doc.(map[string]any); ok {
 		c.SkillFolders, c.DisabledSkills = skillsSection(m, &c.Skipped)
 		if sk, ok := m["skills"].(map[string]any); ok {
+			c.SkillsStore, _ = sk["store"].(string)
 			if list, ok := sk["served"].([]any); ok {
 				for _, x := range list {
 					if n, ok := x.(string); ok && strings.TrimSpace(n) != "" {

@@ -181,6 +181,8 @@ type SkillsReport struct {
 	Installed []InstalledSkill `json:"installed"`
 	// Store is where MCP Hub keeps the skills it manages.
 	Store string `json:"store,omitempty"`
+	// StoreKind is "hub" (MCP Hub's store) or "npx" (~/.agents/skills).
+	StoreKind string `json:"storeKind,omitempty"`
 }
 
 // Edited is a config edit's result.

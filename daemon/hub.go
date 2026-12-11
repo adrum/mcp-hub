@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -61,6 +62,12 @@ type Options struct {
 	// and stops; sessions reconnect) instead of the LaunchAgent failing
 	// over and over.
 	TakeOver bool
+}
+
+// skillsHome is where installed skills live, with the config's store
+// setting applied.
+func (h *Hub) skillsHome() skills.Home {
+	return h.opts.skillsHome().WithStore(h.config().SkillsStore)
 }
 
 func (o Options) skillsHome() skills.Home {
@@ -312,7 +319,7 @@ func (h *Hub) localServed(s *LocalSkill) bool {
 	if cfg.SkillDisabled(s.Name) {
 		return false
 	}
-	if store := h.opts.skillsHome().Store; store != "" && s.Root == store {
+	if store := h.skillsHome().Store; store != "" && s.Root == store {
 		return cfg.SkillServed(s.Name)
 	}
 	return true
@@ -376,15 +383,17 @@ func (h *Hub) applyConfig(cfg *config.Config) {
 	}
 	h.cfg = cfg
 	// The managed skills first (only the served ones are served), then the
-	// configured folders.
+	// configured folders. (h.mu is held: skillsHome would deadlock.)
 	var dirs []string
-	if store := h.opts.skillsHome().Store; store != "" {
+	if store := h.opts.skillsHome().WithStore(cfg.SkillsStore).Store; store != "" {
 		if fi, err := os.Stat(store); err == nil && fi.IsDir() {
 			dirs = append(dirs, store)
 		}
 	}
 	for _, d := range cfg.SkillFolders {
-		dirs = append(dirs, config.Expand(d, h.opts.Layout.BaseDir()))
+		if dir := config.Expand(d, h.opts.Layout.BaseDir()); !slices.Contains(dirs, dir) {
+			dirs = append(dirs, dir)
+		}
 	}
 	if !equalStrings(dirs, h.skillDirs) {
 		h.skillDirs = dirs
@@ -720,10 +729,11 @@ func (h *Hub) sessionsReport() protocol.SessionsReport {
 func (h *Hub) skillsReport() protocol.SkillsReport {
 	cfg := h.config()
 	rep := SkillsFromConfig(cfg, h.opts.Layout)
-	rep.Installed = installedSkills(cfg, h.opts.Layout, h.opts.skillsHome())
-	rep.Store = config.Tilde(h.opts.skillsHome().Store)
+	rep.Installed = installedSkills(cfg, h.opts.Layout, h.skillsHome())
+	rep.Store = config.Tilde(h.skillsHome().Store)
+	rep.StoreKind = h.skillsHome().StoreKind()
 	ls := h.localSkills()
-	store := h.opts.skillsHome().Store
+	store := h.skillsHome().Store
 	for _, n := range ls.Order {
 		if ls.Skills[n].Root == store {
 			continue // in Installed
@@ -815,6 +825,7 @@ func LocalSkillsReport(cfg *config.Config, l config.Layout, home skills.Home) pr
 	rep := SkillsFromConfig(cfg, l)
 	rep.Installed = installedSkills(cfg, l, home)
 	rep.Store = config.Tilde(home.Store)
+	rep.StoreKind = home.StoreKind()
 	dirs := make([]string, len(cfg.SkillFolders))
 	for i, d := range cfg.SkillFolders {
 		dirs[i] = config.Expand(d, l.BaseDir())

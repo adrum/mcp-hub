@@ -495,7 +495,8 @@ func (a *app) skillsCmd() *cobra.Command {
 		Use:   "skills",
 		Short: "Install Agent Skills and choose what the hub serves",
 		Long: "Install, update and remove Agent Skills the way npx skills does (add, update,\n" +
-			"remove), into ~/.agents/skills linked from ~/.claude/skills.\n\n" +
+			"remove), into MCP Hub's store linked from ~/.agents/skills and ~/.claude/skills, or\n" +
+			"(`skills store npx`) into ~/.agents/skills itself, as npx skills keeps them.\n\n" +
 			"The hub serves skills to every agent over MCP: the skills in its skill folders\n" +
 			"(installed skills included) and the skills your servers offer, passed through under\n" +
 			"skill://<server>.connector/. Turn any of them off by id: a folder skill's name, or\n" +
@@ -529,7 +530,7 @@ func (a *app) skillsCmd() *cobra.Command {
 				return a.edit(protocol.MethodSkillEnable, map[string]any{"skill": id, "enabled": on}, func(path string) (string, error) { return config.SetSkillEnabled(path, id, on) })
 			}}
 	}
-	cmd.AddCommand(list, a.skillFindCmd(), a.skillAuditCmd(), a.skillAddCmd(), a.skillCheckCmd(), a.skillUpdateCmd(), a.skillManageCmd(), a.skillRemoveCmd(), a.skillSetCmd(), folders, toggle(true), toggle(false))
+	cmd.AddCommand(list, a.skillFindCmd(), a.skillAuditCmd(), a.skillAddCmd(), a.skillCheckCmd(), a.skillUpdateCmd(), a.skillManageCmd(), a.skillRemoveCmd(), a.skillSetCmd(), a.skillStoreCmd(), folders, toggle(true), toggle(false))
 	return cmd
 }
 

@@ -50,8 +50,9 @@ type Options struct {
 	LaunchAgentLabel string
 	// ServerName is what agents call the hub ("mcp-hub").
 	ServerName string
-	// SkillsHome is where installed skills live (default: the npx skills
-	// layout, ~/.agents/skills linked from ~/.claude/skills).
+	// SkillsHome is where installed skills live (default: MCP Hub's store,
+	// linked from ~/.agents/skills and ~/.claude/skills). The config's
+	// skills.store "npx" keeps them in ~/.agents/skills instead.
 	SkillsHome func() skills.Home
 }
 
@@ -80,6 +81,15 @@ func (o *Options) defaults() {
 }
 
 func (a *app) skillsHome() skills.Home {
+	h := a.baseSkillsHome()
+	if cfg, err := config.Load(a.layout().ConfigFile); err == nil {
+		h = h.WithStore(cfg.SkillsStore)
+	}
+	return h
+}
+
+// baseSkillsHome is the skills home before the config's store setting.
+func (a *app) baseSkillsHome() skills.Home {
 	if a.SkillsHome != nil {
 		return a.SkillsHome()
 	}
@@ -264,7 +274,7 @@ func (a *app) daemonOptions(idle, prime time.Duration) daemon.Options {
 		Layout: a.layout(), Version: a.Version, IdleExit: idle, PrimeWait: prime,
 		HubNames: []string{a.ServerName, filepath.Base(a.ShimCommand[0])}, AddCommand: a.ShimCommand, ServerName: a.ServerName,
 	}
-	home := a.skillsHome()
+	home := a.baseSkillsHome()
 	o.SkillsHome = &home
 	if a.LaunchAgentLabel != "" {
 		o.LaunchAgent = a.launchAgentState

@@ -391,6 +391,22 @@ func SetSkillEnabled(path, id string, on bool) (string, error) {
 }
 
 // SetSkillServed has the hub serve a managed skill over MCP, or stop.
+// SetSkillsStore records where managed skills live ("hub" or "npx").
+func SetSkillsStore(path, store string) error {
+	return Edit(path, func(d *Doc) error {
+		s, err := d.skills()
+		if err != nil {
+			return err
+		}
+		if store == "hub" {
+			delete(s, "store")
+		} else {
+			s["store"] = store
+		}
+		return nil
+	})
+}
+
 func SetSkillServed(path, name string, on bool) (string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {

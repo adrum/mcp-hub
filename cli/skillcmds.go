@@ -216,6 +216,66 @@ func onOff(v string) (bool, error) {
 	return false, fmt.Errorf("say on or off, not %q", v)
 }
 
+func (a *app) skillStoreCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "store [hub|npx]",
+		Short: "Show or change where installed skills live",
+		Long: "hub keeps the skills MCP Hub manages in its own store and links them into\n" +
+			"~/.agents/skills and ~/.claude/skills. npx keeps them in ~/.agents/skills itself,\n" +
+			"linked from ~/.claude/skills, the way npx skills does, so both tools share them.\n" +
+			"Changing it moves the skills over and repoints the links; agents see no change.",
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			h := a.skillsHome()
+			if len(args) == 0 {
+				out := map[string]any{"store": h.StoreKind(), "path": config.Tilde(h.Store)}
+				return a.print(out, func(w io.Writer) { fmt.Fprintf(w, "%s (%s)\n", h.StoreKind(), config.Tilde(h.Store)) })
+			}
+			to := args[0]
+			if to != skills.StoreHub && to != skills.StoreNPX {
+				return fmt.Errorf("the store is %s or %s, not %q", skills.StoreHub, skills.StoreNPX, to)
+			}
+			results, err := skills.MigrateStore(h, a.baseSkillsHome().Store, to)
+			if err != nil {
+				return err
+			}
+			if err := config.SetSkillsStore(a.layout().ConfigFile, to); err != nil {
+				return err
+			}
+			if c, err := a.dial(); err == nil {
+				c.Call(protocol.MethodReload, nil, nil)
+				c.Close()
+			}
+			where := config.Tilde(h.WithStore(to).Store)
+			if to == skills.StoreHub {
+				where = config.Tilde(a.baseSkillsHome().Store)
+			}
+			msg := "Installed skills now live in " + where
+			out := map[string]any{"message": msg, "store": to, "results": results}
+			human := func(w io.Writer) {
+				for _, r := range results {
+					if r.Status == "failed" {
+						fmt.Fprintf(w, "✗ %s: %s\n", r.Name, r.Error)
+					} else {
+						fmt.Fprintf(w, "✓ moved %s\n", r.Name)
+					}
+				}
+				fmt.Fprintln(w, msg)
+			}
+			var why []string
+			for _, r := range results {
+				if r.Status == "failed" {
+					why = append(why, r.Name+": "+r.Error)
+				}
+			}
+			if len(why) > 0 {
+				return a.failWith(msg+", except: "+strings.Join(why, "; "), out, human)
+			}
+			return a.print(out, human)
+		},
+	}
+}
+
 func (a *app) skillSetCmd() *cobra.Command {
 	var claude, agents, hub, enabled string
 	cmd := &cobra.Command{

@@ -563,7 +563,7 @@ func install(h Home, l *lock, src Source, commit string, s found, agents []strin
 		return fmt.Errorf("%s is already managed and wasn't installed from a source", s.Name)
 	}
 	for _, a := range agents {
-		if a == AgentHub {
+		if a == AgentHub || h.ownFolder(a) {
 			continue
 		}
 		if linkState(h.linkDir(a), s.Name) == "folder" {
@@ -574,7 +574,7 @@ func install(h Home, l *lock, src Source, commit string, s found, agents []strin
 		return err
 	}
 	for _, a := range agents {
-		if a == AgentHub {
+		if a == AgentHub || h.ownFolder(a) {
 			continue
 		}
 		if err := ensureLink(h.linkDir(a), s.Name, dest); err != nil {
@@ -630,8 +630,8 @@ func List(h Home, served func(name string) bool, folderServed func(name string) 
 		return nil, err
 	}
 	names := map[string]bool{}
-	for _, dir := range []string{h.Store, h.Canonical, h.Claude} {
-		if dir == "" {
+	for i, dir := range []string{h.Store, h.Canonical, h.Claude} {
+		if dir == "" || (i == 1 && dir == h.Store) {
 			continue
 		}
 		entries, _ := os.ReadDir(dir)
@@ -760,7 +760,7 @@ func trash(dir string) error {
 // different ones need keep ("agents" or "claude") to say which stays, and
 // the other goes to the Trash.
 func Manage(h Home, name, keep string) error {
-	if h.managed(name) {
+	if h.managed(name) && !(h.NPX() && linkState(h.Claude, name) == "folder") {
 		return fmt.Errorf("%s is already managed by MCP Hub", name)
 	}
 	if linkState(h.Claude, name) == "folder" && linkState(h.Canonical, name) == "folder" {
@@ -791,6 +791,12 @@ func Manage(h Home, name, keep string) error {
 	}
 	var from, other string
 	switch {
+	case h.NPX() && linkState(h.Canonical, name) == "folder":
+		// It's in the store already; Claude Code just needs the link.
+		if linkState(h.Claude, name) == "" {
+			return ensureLink(h.Claude, name, h.storePath(name))
+		}
+		return nil
 	case linkState(h.Canonical, name) == "folder":
 		from, other = h.Canonical, h.Claude
 	case linkState(h.Claude, name) == "folder":
@@ -835,6 +841,12 @@ func SetLink(h Home, name, agent string, on bool) error {
 		return fmt.Errorf("links are for claude-code or agents, not %q", agent)
 	}
 	dir := h.linkDir(agent)
+	if h.ownFolder(agent) {
+		if on {
+			return nil
+		}
+		return fmt.Errorf("%s holds the skill itself (npx skills layout), so it can't be unlinked; remove the skill instead", config.Tilde(dir))
+	}
 	if on {
 		return ensureLink(dir, name, h.storePath(name))
 	}

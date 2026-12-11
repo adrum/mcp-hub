@@ -303,3 +303,82 @@ func TestSkillsManageTwoCopies(t *testing.T) {
 		t.Fatal("the other copy isn't in the Trash")
 	}
 }
+
+// skills store npx keeps managed skills in ~/.agents/skills, as npx skills
+// does: switching moves them over and repoints Claude Code's links, new
+// installs land there, and switching back moves them into MCP Hub's store.
+func TestSkillsStoreFollowsNpxSkillsLayout(t *testing.T) {
+	e := newEnv(t)
+	repo := filepath.Join(e.root, "repo")
+	gitRepo(t, repo, "alpha", "beta")
+	url := "file://" + repo
+	agentsDir := filepath.Join(e.userHome(), ".agents", "skills")
+	claudeDir := filepath.Join(e.userHome(), ".claude", "skills")
+	os.MkdirAll(claudeDir, 0o755)
+
+	if r := e.cli("skills", "add", url, "--skill", "alpha"); r["exitError"] != nil {
+		t.Fatal(r)
+	}
+	if got := dig(e.cli("skills", "store"), "store"); got != "hub" {
+		t.Fatalf("default store: %v", got)
+	}
+	if r := e.cli("skills", "store", "npx"); r["exitError"] != nil {
+		t.Fatal(r)
+	}
+	if fi, err := os.Lstat(filepath.Join(agentsDir, "alpha")); err != nil || !fi.IsDir() {
+		t.Fatalf("alpha isn't a folder in ~/.agents/skills: %v", err)
+	}
+	if got := linkTarget(t, filepath.Join(claudeDir, "alpha")); got != filepath.Join(agentsDir, "alpha") {
+		t.Fatalf("Claude Code's link: %s", got)
+	}
+	if _, err := os.Stat(e.store("alpha")); err == nil {
+		t.Fatal("still in MCP Hub's store")
+	}
+
+	// New installs land in ~/.agents/skills; the agents folder can't be
+	// unlinked, Claude Code's can.
+	if r := e.cli("skills", "add", url, "--skill", "beta"); r["exitError"] != nil {
+		t.Fatal(r)
+	}
+	if fi, err := os.Lstat(filepath.Join(agentsDir, "beta")); err != nil || !fi.IsDir() {
+		t.Fatal("beta isn't a folder in ~/.agents/skills")
+	}
+	inst := installed(e)
+	if inst["beta"]["managed"] != true || !slices.Contains(agentsOf(inst["beta"]), "claude-code") {
+		t.Fatalf("beta: %v", inst["beta"])
+	}
+	if r := e.cli("skills", "set", "beta", "--agents", "off"); r["exitError"] == nil {
+		t.Fatal("unlinked the folder that holds the skill")
+	}
+	if r := e.cli("skills", "set", "beta", "--claude-code", "off"); r["exitError"] != nil {
+		t.Fatal(r)
+	}
+	if _, err := os.Lstat(filepath.Join(claudeDir, "beta")); err == nil {
+		t.Fatal("Claude Code's link stayed")
+	}
+	if r := e.cli("skills", "update"); r["exitError"] != nil {
+		t.Fatalf("update in the npx layout: %v", r)
+	}
+	if rep := e.cli("skills"); dig(rep, "storeKind") != "npx" {
+		t.Fatalf("report: %v", dig(rep, "storeKind"))
+	}
+
+	// Back to the hub's store: folders move, links follow.
+	if r := e.cli("skills", "store", "hub"); r["exitError"] != nil {
+		t.Fatal(r)
+	}
+	for _, n := range []string{"alpha", "beta"} {
+		if _, err := os.Stat(filepath.Join(e.store(n), "SKILL.md")); err != nil {
+			t.Fatalf("%s isn't in MCP Hub's store", n)
+		}
+		if got := linkTarget(t, filepath.Join(agentsDir, n)); got != e.store(n) {
+			t.Fatalf("%s agents link: %s", n, got)
+		}
+	}
+	if got := linkTarget(t, filepath.Join(claudeDir, "alpha")); got != e.store("alpha") {
+		t.Fatalf("Claude Code's link after moving back: %s", got)
+	}
+	if r := e.cli("skills", "update"); r["exitError"] != nil {
+		t.Fatal(r)
+	}
+}
