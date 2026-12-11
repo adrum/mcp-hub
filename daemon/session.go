@@ -52,6 +52,8 @@ type Session struct {
 	// subscriptions/listen streams.
 	modern  atomic.Bool
 	listens map[string]listenFilter
+	// tasksExt: it declared the 2026 tasks extension.
+	tasksExt atomic.Bool
 }
 
 func (s *Session) send(m any) {
@@ -257,7 +259,7 @@ func (h *Hub) handle(s *Session, msg map[string]any) {
 			go h.getPrompt(s, id, params)
 		case "completion/complete":
 			go h.complete(s, id, params)
-		case "tasks/get", "tasks/result", "tasks/cancel":
+		case "tasks/get", "tasks/result", "tasks/cancel", "tasks/update":
 			go h.taskRequest(s, id, method, params)
 		case "tasks/list":
 			go h.listTasks(s, id)

@@ -330,11 +330,10 @@ func (s *Server) start(gen uint64) error {
 	}
 
 	// A modern (2026-07-28) server answers server/discover and needs no
-	// handshake; an older one gets initialize. Remote servers speak the
-	// older Streamable HTTP for now.
+	// handshake; an older one gets initialize.
 	var init map[string]any
 	s.modern.Store(false)
-	if spec.URL == "" && !s.knownLegacy() {
+	if !s.knownLegacy() {
 		d, err := s.probe(gen)
 		if err != nil {
 			return err
@@ -723,7 +722,7 @@ func (s *Server) forward(session *Session, origID any, method string, params map
 		}
 		s.pending[id] = &pending{call: true, method: method, params: p, session: session.ID, origID: origID, token: token}
 		if s.modern.Load() {
-			p = s.stamp(p)
+			p = s.stampFor(p, session.tasksExt.Load())
 		}
 		s.lastUsed = time.Now()
 		s.lastCall = nowSecs()
@@ -900,6 +899,10 @@ func (s *Server) onMessage(gen uint64, msg map[string]any) {
 				if id, ok := task["taskId"].(string); ok {
 					s.hub.recordTask(id, s.Name, p.session)
 				}
+				// The 2026 tasks extension's handle is flat.
+				if id, ok := r["taskId"].(string); ok && r["resultType"] == "task" {
+					s.hub.recordTask(id, s.Name, p.session)
+				}
 			}
 			sess := s.hub.session(p.session)
 			if sess == nil {
@@ -947,7 +950,7 @@ func (s *Server) onMessage(gen uint64, msg map[string]any) {
 			go s.refreshExtras(gen, "resources")
 		case "notifications/prompts/list_changed":
 			go s.refreshExtras(gen, "prompts")
-		case "notifications/tasks/status":
+		case "notifications/tasks/status", "notifications/tasks":
 			if id, ok := params["taskId"].(string); ok {
 				s.hub.taskStatus(s.Name, id, msg)
 			}

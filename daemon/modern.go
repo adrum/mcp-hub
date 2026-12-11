@@ -46,6 +46,23 @@ func (s *Server) clientInfo() map[string]any {
 	return map[string]any{"name": s.hub.opts.ServerName, "version": s.hub.opts.Version}
 }
 
+// TasksExtension is the 2026-07-28 form of Tasks.
+const TasksExtension = "io.modelcontextprotocol/tasks"
+
+// stampFor is stamp for a session's request: the tasks extension is
+// declared only for a session that declared it, since a server answers
+// with a task only when asked that way.
+func (s *Server) stampFor(params map[string]any, tasks bool) map[string]any {
+	p := s.stamp(params)
+	if tasks {
+		meta := p["_meta"].(map[string]any)
+		caps := hubClientCapabilities()
+		caps["extensions"].(map[string]any)[TasksExtension] = map[string]any{}
+		meta[metaClientCaps] = caps
+	}
+	return p
+}
+
 // stamp adds the per-request _meta a modern server needs.
 func (s *Server) stamp(params map[string]any) map[string]any {
 	p := make(map[string]any, len(params)+1)

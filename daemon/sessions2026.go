@@ -31,6 +31,9 @@ func (s *Session) noteMeta(params map[string]any) {
 	s.modern.Store(true)
 	if caps, ok := meta[metaClientCaps].(map[string]any); ok {
 		s.apps.Store(clientRendersApps(caps))
+		ext, _ := caps["extensions"].(map[string]any)
+		_, tasks := ext[TasksExtension]
+		s.tasksExt.Store(tasks)
 	}
 	if info, ok := meta[metaClientInfo].(map[string]any); ok {
 		s.mu.Lock()
@@ -74,6 +77,14 @@ func (h *Hub) discoverResult() map[string]any {
 	init := initializeResult(map[string]any{}, c.Instructions, h.opts.ServerName, h.opts.Version, c)
 	caps, _ := init["capabilities"].(map[string]any)
 	delete(caps, "tasks") // tasks moved to an extension in 2026-07-28
+	if c.TasksExt {
+		ext, _ := caps["extensions"].(map[string]any)
+		if ext == nil {
+			ext = map[string]any{}
+			caps["extensions"] = ext
+		}
+		ext[TasksExtension] = map[string]any{}
+	}
 	return map[string]any{
 		"supportedVersions": append([]any{ModernVersion}, toAny(SupportedVersions)...),
 		"capabilities":      caps,

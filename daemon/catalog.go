@@ -24,8 +24,10 @@ type Catalog struct {
 	Originals map[string][]toolPair
 	// Apps is true when a server offers MCP Apps.
 	Apps bool
-	// Tasks is true when a server runs tool calls as tasks.
-	Tasks bool
+	// Tasks is true when a server runs tool calls as tasks (2025-11-25);
+	// TasksExt when a modern server offers the 2026 tasks extension.
+	Tasks    bool
+	TasksExt bool
 	// Routes maps an exposed name to (server, original tool name).
 	Routes map[string]toolPair
 	// Instructions for initialize.
@@ -115,6 +117,11 @@ func buildCatalog(sources []catalogSource, local []map[string]any, disabled func
 		}
 	}
 	c.Tasks = tasks
+	for _, s := range sources {
+		if ext, ok := s.entry.Capabilities["extensions"].(map[string]any); ok && ext[TasksExtension] != nil {
+			c.TasksExt = true
+		}
+	}
 	names := make([]string, len(sources))
 	for i, s := range sources {
 		names[i] = s.name

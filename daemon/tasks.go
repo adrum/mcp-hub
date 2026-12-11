@@ -67,7 +67,9 @@ func (h *Hub) taskStatus(server, id string, msg map[string]any) {
 	if !ok || o.server != server {
 		return
 	}
-	if s := h.session(o.session); s != nil {
+	// A modern session polls (tasks/get): its notifications come only on a
+	// listen stream, and the hub doesn't subscribe to task ids.
+	if s := h.session(o.session); s != nil && !s.modern.Load() {
 		s.send(msg)
 	}
 }

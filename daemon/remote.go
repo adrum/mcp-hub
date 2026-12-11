@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -41,6 +42,9 @@ type remoteConn struct {
 	mu       sync.Mutex
 	session  string
 	protocol string
+	// inflight cancels a request's HTTP exchange by its JSON-RPC id: on
+	// 2026-07-28 closing the stream is how a request is cancelled.
+	inflight map[string]context.CancelFunc
 	closed   atomic.Bool
 	listen   sync.Once
 	cancel   context.CancelFunc
@@ -73,6 +77,44 @@ func (s *Server) openRemote(gen uint64, spec config.Server) error {
 	s.writeMu.Unlock()
 	logf("[%s] connecting to %s", s.Name, spec.URL)
 	return nil
+}
+
+// modernHeaders are what 2026-07-28 wants on a POST: the version from the
+// body's _meta, and the method and name mirrored into headers.
+func modernHeaders(req *http.Request, msg map[string]any) bool {
+	params, _ := msg["params"].(map[string]any)
+	meta, _ := params["_meta"].(map[string]any)
+	v, _ := meta[metaVersion].(string)
+	if v != ModernVersion {
+		return false
+	}
+	req.Header.Set("MCP-Protocol-Version", v)
+	if m, ok := msg["method"].(string); ok {
+		req.Header.Set("Mcp-Method", m)
+	}
+	name, _ := params["name"].(string)
+	if name == "" {
+		name, _ = params["uri"].(string)
+	}
+	if name != "" {
+		req.Header.Set("Mcp-Name", headerValue(name))
+	}
+	return true
+}
+
+// headerValue is a header-safe value: as is when it's plain visible
+// ASCII, else the =?base64?…?= form.
+func headerValue(s string) string {
+	safe := s == strings.TrimSpace(s)
+	for i := 0; i < len(s) && safe; i++ {
+		if c := s[i]; c != ' ' && (c < 0x21 || c > 0x7e) {
+			safe = false
+		}
+	}
+	if safe {
+		return s
+	}
+	return "=?base64?" + base64.StdEncoding.EncodeToString([]byte(s)) + "?="
 }
 
 func (c *remoteConn) request(ctx context.Context, method string, body []byte, accept string) (*http.Request, error) {
@@ -122,15 +164,45 @@ func (c *remoteConn) post(line []byte) {
 	v, _ := protocol.Decode(line)
 	msg, _ := v.(map[string]any)
 	kind, method, id := protocol.Classify(msg)
+	modern := isModernMessage(msg)
+	if modern && method == "notifications/cancelled" {
+		// On 2026-07-28 a request is cancelled by closing its stream.
+		if p := protocol.Params(msg); p != nil {
+			c.cancelRequest(protocol.IDKey(p["requestId"]))
+		}
+		return
+	}
+	ctx := c.ctx
+	if modern && kind == protocol.KindRequest {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(c.ctx)
+		key := protocol.IDKey(id)
+		c.mu.Lock()
+		if c.inflight == nil {
+			c.inflight = map[string]context.CancelFunc{}
+		}
+		c.inflight[key] = cancel
+		c.mu.Unlock()
+		defer func() {
+			c.mu.Lock()
+			delete(c.inflight, key)
+			c.mu.Unlock()
+			cancel()
+		}()
+	}
 	fail := func(why string) {
 		if kind == protocol.KindRequest {
 			c.deliver(protocol.Encode(protocol.Error(id, protocol.InternalError, why)))
 		}
 	}
 	do := func() (*http.Request, *http.Response, error) {
-		req, err := c.request(c.ctx, http.MethodPost, line, "application/json, text/event-stream")
+		req, err := c.request(ctx, http.MethodPost, line, "application/json, text/event-stream")
 		if err != nil {
 			return nil, nil, err
+		}
+		if modern {
+			modernHeaders(req, msg)
+			req.Header.Del("Mcp-Session-Id")
 		}
 		res, err := remoteClient.Do(req)
 		if err != nil && !c.closed.Load() {
@@ -140,7 +212,7 @@ func (c *remoteConn) post(line []byte) {
 	}
 	req, res, err := do()
 	if err != nil {
-		if !c.closed.Load() {
+		if !c.closed.Load() && ctx.Err() == nil {
 			fail(err.Error())
 		}
 		return
@@ -187,7 +259,19 @@ func (c *remoteConn) post(line []byte) {
 	case res.StatusCode == http.StatusAccepted:
 		return
 	case res.StatusCode >= 300:
-		b, _ := io.ReadAll(io.LimitReader(res.Body, 512))
+		b, _ := io.ReadAll(io.LimitReader(res.Body, 64*1024))
+		// A JSON-RPC error in the body (2026-07-28 answers unsupported
+		// versions and unknown methods this way) goes through as it is.
+		if v, err := protocol.Decode(b); err == nil && kind == protocol.KindRequest {
+			if m, ok := v.(map[string]any); ok && m["error"] != nil {
+				m["id"] = id
+				c.deliver(protocol.Encode(m))
+				return
+			}
+		}
+		if len(b) > 512 {
+			b = b[:512]
+		}
 		fail(fmt.Sprintf("%s answered HTTP %d: %s", c.url, res.StatusCode, strings.TrimSpace(string(b))))
 		return
 	}
@@ -301,4 +385,21 @@ func hasHeader(h map[string]string, name string) bool {
 		}
 	}
 	return false
+}
+
+// isModernMessage: the message carries the 2026-07-28 version in _meta.
+func isModernMessage(msg map[string]any) bool {
+	params, _ := msg["params"].(map[string]any)
+	meta, _ := params["_meta"].(map[string]any)
+	v, _ := meta[metaVersion].(string)
+	return v == ModernVersion
+}
+
+func (c *remoteConn) cancelRequest(key string) {
+	c.mu.Lock()
+	cancel := c.inflight[key]
+	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 }
