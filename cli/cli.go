@@ -67,6 +67,9 @@ type Options struct {
 	// OAuthRedirect, when set, gives the redirect `servers login` uses (an
 	// app's own callback address); nil runs a loopback listener.
 	OAuthRedirect func() oauth.Redirector
+	// OAuthClient is how `servers login` presents itself to authorization
+	// servers (oauth.DefaultClient, "MCP Hub", when its Name is empty).
+	OAuthClient oauth.ClientInfo
 }
 
 func (o *Options) defaults() {

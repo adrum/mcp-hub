@@ -41,6 +41,16 @@ type Token struct {
 	// RedirectPort its loopback port, when it was MCP Hub's own listener.
 	RedirectURI  string `json:"redirectUri,omitempty"`
 	RedirectPort int    `json:"redirectPort,omitempty"`
+	// ClientName is the name the client registered under; another name
+	// configured since means registering again.
+	ClientName string `json:"clientName,omitempty"`
+}
+
+func (t *Token) clientName() string {
+	if t.ClientName == "" {
+		return DefaultClient.Name
+	}
+	return t.ClientName
 }
 
 // redirect is the redirect the client was registered with (older
@@ -92,8 +102,8 @@ var ClientMetadataURL = ""
 func ClientMetadata(url string) map[string]any {
 	return map[string]any{
 		"client_id":                  url,
-		"client_name":                "MCP Hub",
-		"client_uri":                 "https://austindrummond.com/apps/mcp-hub",
+		"client_name":                DefaultClient.Name,
+		"client_uri":                 DefaultClient.URI,
 		"redirect_uris":              []string{"http://127.0.0.1/callback", "http://localhost/callback"},
 		"grant_types":                []string{"authorization_code", "refresh_token"},
 		"response_types":             []string{"code"},
@@ -258,19 +268,45 @@ func contains(l []string, s string) bool {
 
 // MARK: registration
 
-// register asks the authorization server for a client id (RFC 7591).
-func register(ctx context.Context, md *Metadata, redirect string) (id, secret string, err error) {
-	if md.RegistrationEndpoint == "" {
-		return "", "", fmt.Errorf("%s doesn't let MCP Hub register itself; give a client id (--client-id) from an OAuth app you create there, with the redirect URL %s", md.Issuer, redirect)
+// ClientInfo is how the client presents itself when it registers: the
+// name and links the consent screen shows. An app embedding MCP Hub
+// (Butler) sets its own.
+type ClientInfo struct {
+	Name    string
+	URI     string
+	LogoURI string
+}
+
+// DefaultClient is MCP Hub's.
+var DefaultClient = ClientInfo{Name: "MCP Hub", URI: "https://austindrummond.com/apps/mcp-hub"}
+
+func (c ClientInfo) orDefault() ClientInfo {
+	if c.Name == "" {
+		return DefaultClient
 	}
-	body, _ := json.Marshal(map[string]any{
-		"client_name":                "MCP Hub",
+	return c
+}
+
+// register asks the authorization server for a client id (RFC 7591).
+func register(ctx context.Context, md *Metadata, redirect string, client ClientInfo) (id, secret string, err error) {
+	if md.RegistrationEndpoint == "" {
+		return "", "", fmt.Errorf("%s doesn't let %s register itself; give a client id (--client-id) from an OAuth app you create there, with the redirect URL %s", md.Issuer, client.Name, redirect)
+	}
+	doc := map[string]any{
+		"client_name":                client.Name,
 		"redirect_uris":              []string{redirect},
 		"grant_types":                []string{"authorization_code", "refresh_token"},
 		"response_types":             []string{"code"},
 		"token_endpoint_auth_method": "none",
 		"application_type":           "native",
-	})
+	}
+	if client.URI != "" {
+		doc["client_uri"] = client.URI
+	}
+	if client.LogoURI != "" {
+		doc["logo_uri"] = client.LogoURI
+	}
+	body, _ := json.Marshal(doc)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, md.RegistrationEndpoint, strings.NewReader(string(body)))
 	if err != nil {
 		return "", "", err
@@ -318,9 +354,12 @@ type LoginOptions struct {
 	// default).
 	Open func(authURL string) error
 	// Redirect receives the authorization server's redirect, for an app
-	// that catches it at an address of its own; nil runs a loopback
-	// listener on 127.0.0.1.
+	// that catches it at an address of its own; nil (or one whose
+	// Available says false) runs a loopback listener on 127.0.0.1.
 	Redirect Redirector
+	// Client is how the client presents itself when it registers
+	// (DefaultClient when its Name is empty).
+	Client ClientInfo
 	// Timeout for the user to finish in the browser (default 5 minutes).
 	Timeout time.Duration
 }
@@ -365,7 +404,12 @@ func Login(ctx context.Context, serverURL string, o LoginOptions) (*Token, error
 	// Where the authorization server sends the browser back: the caller's
 	// redirect, or a loopback listener on the port the client was registered
 	// with (when there's one and it's free).
+	client := o.Client.orDefault()
 	red := o.Redirect
+	if a, ok := red.(interface{ Available() bool }); ok && !a.Available() {
+		red = nil // the app's address can't take it right now
+	}
+	loopbackUsed := red == nil
 	if red == nil {
 		port := 0
 		if p := o.Previous; p != nil && p.Issuer == md.Issuer && o.ClientID == "" {
@@ -385,13 +429,14 @@ func Login(ctx context.Context, serverURL string, o LoginOptions) (*Token, error
 		// Credentials belong to the authorization server that issued them,
 		// and the redirect they were registered with.
 		switch {
-		case md.ClientMetadataDocuments && ClientMetadataURL != "" && o.Redirect == nil:
+		case md.ClientMetadataDocuments && ClientMetadataURL != "" && loopbackUsed && client == DefaultClient:
 			// The document lists the loopback redirects only.
 			clientID = ClientMetadataURL
-		case o.Previous != nil && o.Previous.Issuer == md.Issuer && o.Previous.redirect() == redirect && o.Previous.ClientID != "" && o.Previous.ClientID != ClientMetadataURL:
+		case o.Previous != nil && o.Previous.Issuer == md.Issuer && o.Previous.redirect() == redirect && o.Previous.clientName() == client.Name &&
+			o.Previous.ClientID != "" && o.Previous.ClientID != ClientMetadataURL:
 			clientID, secret = o.Previous.ClientID, o.Previous.ClientSecret
 		default:
-			if clientID, secret, err = register(ctx, md, redirect); err != nil {
+			if clientID, secret, err = register(ctx, md, redirect, client); err != nil {
 				return nil, err
 			}
 		}
@@ -433,7 +478,7 @@ func Login(ctx context.Context, serverURL string, o LoginOptions) (*Token, error
 	if err != nil {
 		return nil, err
 	}
-	t := &Token{Resource: md.Resource, Issuer: md.Issuer, TokenEndpoint: md.TokenEndpoint, ClientID: clientID, ClientSecret: secret, RedirectURI: redirect}
+	t := &Token{Resource: md.Resource, Issuer: md.Issuer, TokenEndpoint: md.TokenEndpoint, ClientID: clientID, ClientSecret: secret, RedirectURI: redirect, ClientName: client.Name}
 	if lb, ok := red.(*loopback); ok {
 		t.RedirectPort = lb.port
 	}

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -29,7 +30,14 @@ func (f *fixedRedirect) Wait(ctx context.Context, state string) (url.Values, err
 // fakeAS is a protected MCP endpoint and its authorization server; refuse
 // makes authorize send an error back.
 func fakeAS(t *testing.T, refuse bool) (*httptest.Server, *[]string) {
-	var registered []string
+	srv, reg, _ := fakeASNamed(t, refuse, "http://localhost/_app/oauth/callback")
+	return srv, reg
+}
+
+// fakeASNamed also records the client names registered; wantRedirect ""
+// takes any redirect at the token endpoint.
+func fakeASNamed(t *testing.T, refuse bool, wantRedirect string) (*httptest.Server, *[]string, *[]string) {
+	var registered, names []string
 	mux := http.NewServeMux()
 	var base string
 	j := func(w http.ResponseWriter, v any) { json.NewEncoder(w).Encode(v) }
@@ -46,9 +54,11 @@ func fakeAS(t *testing.T, refuse bool) (*httptest.Server, *[]string) {
 	mux.HandleFunc("/register", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			RedirectURIs []string `json:"redirect_uris"`
+			Name         string   `json:"client_name"`
 		}
 		json.NewDecoder(r.Body).Decode(&req)
 		registered = append(registered, req.RedirectURIs...)
+		names = append(names, req.Name)
 		j(w, map[string]any{"client_id": "c1"})
 	})
 	mux.HandleFunc("/authorize", func(w http.ResponseWriter, r *http.Request) {
@@ -61,7 +71,7 @@ func fakeAS(t *testing.T, refuse bool) (*httptest.Server, *[]string) {
 	})
 	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
 		r.ParseForm()
-		if r.Form.Get("redirect_uri") != "http://localhost/_app/oauth/callback" {
+		if wantRedirect != "" && r.Form.Get("redirect_uri") != wantRedirect {
 			w.WriteHeader(http.StatusBadRequest)
 			j(w, map[string]any{"error": "invalid_grant"})
 			return
@@ -70,7 +80,7 @@ func fakeAS(t *testing.T, refuse bool) (*httptest.Server, *[]string) {
 	})
 	srv := httptest.NewServer(mux)
 	base = srv.URL
-	return srv, &registered
+	return srv, &registered, &names
 }
 
 // browser follows the authorize URL up to the redirect and hands the
@@ -124,5 +134,48 @@ func TestLoginRefusedThroughAnAppsRedirect(t *testing.T) {
 	_, err := Login(context.Background(), srv.URL+"/mcp", LoginOptions{Redirect: red, Open: browser(red)})
 	if err == nil || err.Error() != "the sign-in was refused: access_denied no" {
 		t.Fatalf("err: %v", err)
+	}
+}
+
+type unavailable struct{ fixedRedirect }
+
+func (unavailable) Available() bool { return false }
+
+// A redirect the app can't take right now falls back to the loopback
+// listener; the client registers under the configured name, and again
+// when that name changes.
+func TestLoginFallsBackAndNamesTheClient(t *testing.T) {
+	srv, registered, names := fakeASNamed(t, false, "")
+	defer srv.Close()
+	follow := func(u string) error {
+		res, err := http.Get(u) // follows the redirect to the loopback listener
+		if err == nil {
+			res.Body.Close()
+		}
+		return err
+	}
+	red := &unavailable{fixedRedirect{uri: "http://localhost/_app/oauth/callback"}}
+	tok, err := Login(context.Background(), srv.URL+"/mcp", LoginOptions{Redirect: red, Open: follow, Client: ClientInfo{Name: "Butler", URI: "https://getbutler.dev"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tok.RedirectPort == 0 || tok.ClientName != "Butler" || len(*registered) != 1 || !strings.HasPrefix((*registered)[0], "http://127.0.0.1:") {
+		t.Fatalf("token %+v, registered %v", tok, *registered)
+	}
+	if (*names)[0] != "Butler" {
+		t.Fatalf("names: %v", *names)
+	}
+	// Same name: the client is reused; another name: registered again.
+	if _, err := Login(context.Background(), srv.URL+"/mcp", LoginOptions{Open: follow, Previous: tok, Client: ClientInfo{Name: "Butler"}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(*names) != 1 {
+		t.Fatalf("registered again under the same name: %v", *names)
+	}
+	if _, err := Login(context.Background(), srv.URL+"/mcp", LoginOptions{Open: follow, Previous: tok}); err != nil {
+		t.Fatal(err)
+	}
+	if len(*names) != 2 || (*names)[1] != "MCP Hub" {
+		t.Fatalf("names: %v", *names)
 	}
 }

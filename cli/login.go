@@ -86,6 +86,7 @@ func (a *app) serverLoginCmd() *cobra.Command {
 			if a.OAuthRedirect != nil {
 				o.Redirect = a.OAuthRedirect()
 			}
+			o.Client = a.OAuthClient
 			t, err := oauth.Login(context.Background(), s.URL, o)
 			if errors.Is(err, oauth.ErrNotNeeded) {
 				msg := name + " doesn't ask for a sign-in"

@@ -14,7 +14,9 @@ import (
 // Redirector receives the browser's redirect back from the authorization
 // server. MCP Hub's own is a loopback listener; an app with an address of
 // its own (Butler's http://localhost/_butler/oauth/callback, say) supplies
-// one in LoginOptions.Redirect.
+// one in LoginOptions.Redirect. A Redirector may also have an
+// Available() bool method: when it says false (the app can't take the
+// redirect right now), Login uses the loopback listener instead.
 type Redirector interface {
 	// URL is the redirect_uri to register and send.
 	URL() string
