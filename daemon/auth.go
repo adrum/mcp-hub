@@ -57,6 +57,10 @@ func (s *Server) bearer(force bool, used string) (string, error) {
 }
 
 func (s *Server) setSignedIn(ok bool, why string) {
+	if s.parent != nil {
+		// The configured server shows how its instances' sign-in goes.
+		s.parent.setSignedIn(ok, why)
+	}
 	s.mu.Lock()
 	prev := s.auth
 	if ok {

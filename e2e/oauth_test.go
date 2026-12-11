@@ -187,6 +187,11 @@ func TestOAuthSignIn(t *testing.T) {
 	if r := e.cli("servers", "login", "secure"); r["exitError"] != nil {
 		t.Fatalf("login: %v", r)
 	}
+	// Signing in connects at once: the app shows it signed in, tools known.
+	waitFor(t, "the server to connect after the sign-in", func() bool {
+		st := e.serverState("secure")
+		return st["auth"] == "signed-in" && st["tools"] != nil
+	})
 	if got := text(t, s.call("secure_whoami", map[string]any{})); got != "tok-1" {
 		t.Fatalf("after signing in: %s", got)
 	}

@@ -1315,9 +1315,22 @@ func (s *Server) idleCheck() {
 // restart stops the server; the next call starts it again.
 func (s *Server) restart() {
 	s.stop("restarted from the control channel", true)
+	s.stopInstances("restarted from the control channel")
 	s.mu.Lock()
 	s.crashes, s.primeFailed = 0, false
+	// A restart follows a sign-in or sign-out: forget the old verdict.
+	s.auth, s.lastError = "", ""
+	if s.phase == phaseFailed {
+		s.phase = phaseStopped
+	}
+	unknown := s.info == nil
+	s.notify()
 	s.mu.Unlock()
+	s.hub.changedSoon()
+	if unknown {
+		// Learn its tools now (with the new sign-in), not at the next call.
+		s.prime()
+	}
 }
 
 // snapshot is the server's state for reports (memory is added by the hub).
