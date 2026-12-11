@@ -3,12 +3,17 @@ package main
 
 import "github.com/adrum/mcp-hub/cli"
 
-// version is set at release time: -ldflags "-X main.version=1.2.3".
-var version = "0.3.0"
+// version and launchAgentLabel are set at build time (gui/scripts/bundle.sh
+// passes the label from BUNDLE_ID in .env): -ldflags "-X main.version=1.2.3
+// -X main.launchAgentLabel=com.example.mcp-hub.daemon".
+var (
+	version          = "0.3.0"
+	launchAgentLabel = "local.mcp-hub.daemon"
+)
 
 func main() {
 	cli.Main(cli.Options{
 		Version:          version,
-		LaunchAgentLabel: "com.austindrummond.mcp-hub.daemon",
+		LaunchAgentLabel: launchAgentLabel,
 	})
 }

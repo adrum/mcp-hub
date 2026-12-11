@@ -17,10 +17,15 @@ set -euo pipefail
 # are separate steps.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+if [ -f "${ROOT}/.env" ]; then
+    set -a
+    . "${ROOT}/.env"
+    set +a
+fi
 APP="${1:-${ROOT}/target/MCP Hub.app}"
 VERSION="${2:-$(sed -n 's/^version = "\(.*\)"/\1/p' "${ROOT}/Cargo.toml" | head -1)}"
 OUT_DIR="${3:-${ROOT}/target}"
-IDENTITY="${4:-${SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)}}"
+IDENTITY="${4:-${SIGN_IDENTITY:-${DEVELOPER_ID_APPLICATION:-$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)}}}"
 
 [ -d "${APP}" ] || { echo "error: app not found: ${APP} (build it with gui/scripts/bundle.sh)" >&2; exit 1; }
 APP="$(cd "${APP}/.." && pwd)/$(basename "${APP}")"

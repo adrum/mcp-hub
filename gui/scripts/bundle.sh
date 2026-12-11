@@ -7,8 +7,13 @@
 #                                    /Applications and point the LaunchAgent
 #                                    there (when it's on)
 #
-# Environment:
-#   SIGN_IDENTITY   signing identity (default: the first Developer ID
+# Settings come from the environment, after the repository's .env (see
+# .env.example) when there is one:
+#   BUNDLE_ID       the app's bundle identifier (default local.mcp-hub); the
+#                   CLI is signed as <BUNDLE_ID>.cli and the LaunchAgent is
+#                   <BUNDLE_ID>.daemon
+#   DEVELOPER_ID_APPLICATION, or SIGN_IDENTITY
+#                   signing identity (default: the first Developer ID
 #                   Application identity in the keychain, else "-", ad hoc).
 #                   A real identity also turns on the hardened runtime and a
 #                   secure timestamp, as notarization requires, and gives the
@@ -21,6 +26,13 @@
 set -eu
 cd "$(dirname "$0")/../.."
 root=$(pwd)
+if [ -f .env ]; then
+  set -a
+  . ./.env
+  set +a
+fi
+bundle_id=${BUNDLE_ID:-local.mcp-hub}
+label="$bundle_id.daemon"
 profile=release
 flag=--release
 install=
@@ -31,10 +43,11 @@ esac
 
 version=${VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}
 build=${BUILD_NUMBER:-0}
-identity=${SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)}
+identity=${SIGN_IDENTITY:-${DEVELOPER_ID_APPLICATION:-}}
+identity=${identity:-$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)}
 identity=${identity:--}
 
-go build -trimpath -ldflags "-s -w -X main.version=$version" -o "target/$profile/mcp-hub" ./cmd/mcp-hub
+go build -trimpath -ldflags "-s -w -X main.version=$version -X main.launchAgentLabel=$label" -o "target/$profile/mcp-hub" ./cmd/mcp-hub
 cargo build $flag -p mcp-hub-gui
 
 app="target/MCP Hub.app"
@@ -58,7 +71,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleIdentifier</key><string>com.austindrummond.mcp-hub</string>
+  <key>CFBundleIdentifier</key><string>$bundle_id</string>
   <key>CFBundleName</key><string>MCP Hub</string>
   <key>CFBundleDisplayName</key><string>MCP Hub</string>
   <key>CFBundleExecutable</key><string>MCP Hub</string>
@@ -80,7 +93,7 @@ if [ "$identity" = "-" ]; then
 else
   sign() { codesign --force --sign "$identity" --options runtime --timestamp "$@"; }
 fi
-sign --identifier com.austindrummond.mcp-hub.cli "$app/Contents/MacOS/mcp-hub"
+sign --identifier "$bundle_id.cli" "$app/Contents/MacOS/mcp-hub"
 sign "$app"
 codesign --verify --deep --strict "$app"
 echo "built $root/$app ($version, build $build)"
@@ -93,7 +106,7 @@ if [ -n "$install" ]; then
   rm -rf "$dest"
   ditto "$app" "$dest"
   # Keep the hub running from the installed copy, if it was kept running.
-  if [ -f "$HOME/Library/LaunchAgents/com.austindrummond.mcp-hub.daemon.plist" ]; then
+  if [ -f "$HOME/Library/LaunchAgents/$label.plist" ]; then
     "$dest/Contents/MacOS/mcp-hub" install >/dev/null
   fi
   open "$dest"

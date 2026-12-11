@@ -63,7 +63,7 @@ mcp-hub import             copy Claude Code's user-scope stdio servers into the 
 mcp-hub agents             how to connect agents; agents add|remove AGENT
 mcp-hub agents servers     each agent's own servers; add, set, remove, move (to the hub)
 mcp-hub start | stop       run the hub in the background, or stop it
-mcp-hub install | uninstall  run the hub as a LaunchAgent (com.austindrummond.mcp-hub.daemon)
+mcp-hub install | uninstall  run the hub as a LaunchAgent (<BUNDLE_ID>.daemon)
 mcp-hub config             where things live; config client-metadata URL prints the OAuth client document
 mcp-hub daemon             run the hub in the foreground (--take-over replaces a running hub)
 ```
@@ -122,10 +122,14 @@ go daemon.Run(ctx, daemon.Options{Layout: config.ButlerLayout(butlerRoot), Versi
 
 ## Build and test
 
+Build and release settings (bundle ID, signing identity, notarization, update feed and hosting) come from a `.env` file at the top of the repository, which git ignores; copy `.env.example` and fill it in. CI sets the same names as secret variables. Without one, builds use the bundle ID `local.mcp-hub` and the first Developer ID in the keychain.
+
 ```sh
 go build -o target/release/mcp-hub ./cmd/mcp-hub
 go test ./...                                   # end-to-end, against a fake MCP server
 cargo build --release -p mcp-hub-gui            # the Mac app (finds mcp-hub beside it)
+gui/scripts/bundle.sh --install                 # MCP Hub.app, signed, into /Applications
+gui/scripts/make-dmg.sh                         # the branded DMG
 ```
 
 ## Roadmap
