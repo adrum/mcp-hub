@@ -34,7 +34,7 @@ const (
 	dynamicResources = "dynamic"
 	// metaKey is the provenance the hub adds to a server's skill entries,
 	// under its own reverse-domain prefix as SEP-2640 asks.
-	metaKey      = "com.austindrummond.mcp-hub/server"
+	metaKey      = "io.mcp-hub/server"
 	schemeMarker = '~'
 	// pageSize: lists go out whole unless a client asks for smaller pages.
 	pageSize = 1000

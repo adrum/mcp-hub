@@ -115,7 +115,7 @@ func TestServerSkillsAreNamespacedAndRoundTrip(t *testing.T) {
 			t.Fatal(u)
 		}
 	}
-	meta := dig(docs, "_meta", "com.austindrummond.mcp-hub/server").(map[string]any)
+	meta := dig(docs, "_meta", "io.mcp-hub/server").(map[string]any)
 	if meta["name"] != "acme" || meta["slug"] != "acme" || meta["uri"] != "skill://acme-docs/SKILL.md" {
 		t.Fatal(meta)
 	}
@@ -396,7 +396,7 @@ func TestLocalAndServerSkillNamesDoNotCollide(t *testing.T) {
 	}
 	for _, raw := range list[1:] {
 		entry := raw.(map[string]any)
-		server := dig(entry, "_meta", "com.austindrummond.mcp-hub/server", "name").(string)
+		server := dig(entry, "_meta", "io.mcp-hub/server", "name").(string)
 		r := result(t, s.request("resources/read", map[string]any{"uri": entry["uri"]}))
 		if txt := dig(r, "contents", 0, "text").(string); !strings.Contains(txt, "from "+server+".") {
 			t.Fatalf("%v answered by the wrong server: %s", entry["uri"], txt)
