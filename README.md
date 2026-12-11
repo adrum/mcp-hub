@@ -15,17 +15,25 @@ mcp-hub CLI, the Mac app, Butler ──┘                                     (
 - **Shim** (`mcp-hub` with no arguments): relays stdio to the hub over a Unix socket (newline-delimited JSON-RPC). If no hub answers, it starts one (through launchd when installed, otherwise in the background, exiting after 15 idle minutes). If the hub restarts, the shim reconnects, replays `initialize`, and fails calls that were in flight.
 - **Supervisor**: each server runs as a child over stdio. The hub runs the MCP handshake once per start, restarts crashed servers with exponential backoff (0.5 s doubling to 30 s; after 6 crashes in a row a server waits for the next call), and stops a server after its idle timeout (default 10 min). Each child leads its own process group, so stopping it also stops what `npx` or `uv run` started.
 - **Tool cache**: each server's tools, skills, serverInfo and instructions are cached, keyed by a fingerprint of command, args, env, cwd and the binary's path and mtime. `tools/list` is answered from the cache without starting anything.
-- **Aggregation**: tools are exposed as `<server>_<tool>`, sanitized to `^[a-zA-Z0-9_-]{1,64}$` (long or colliding names get a hashed suffix). Call ids and progress tokens are rewritten per server, so concurrent calls from many sessions never collide. Requests from a server (sampling, elicitation, roots) go to the session whose call is running on it. Server instructions are merged into the hub's `initialize` result.
+- **Aggregation**: tools are exposed as `<server>_<tool>`, sanitized to `^[a-zA-Z0-9_-]{1,64}$` (long or colliding names get a hashed suffix); prompts are named the same way, and resource URIs keep their servers' names (a read goes to the server that listed the URI, or whose template or scheme matches). Call ids and progress tokens are rewritten per server, so concurrent calls from many sessions never collide. Requests from a server (sampling, elicitation, roots) go to the session whose call is running on it. Server instructions are merged into the hub's `initialize` result.
+- **Modes**: a server runs `shared` (one process for every session, the default), `per-session` (one per agent session) or `per-project` (one per working folder, answering `roots/list` with it). Shared servers get `_meta["io.mcp-hub/session"]` = `{id, cwd}` on every request, so a server that reads it can keep per-session state and still run once.
+- **Remote servers**: Streamable HTTP servers run through the hub too, with API-key headers or an OAuth sign-in (`servers login`), kept in the Keychain and renewed as needed.
+
+## Protocol
+
+The hub speaks MCP 2025-11-25 and earlier with an `initialize` handshake, and 2026-07-28 (stateless, `server/discover`, `subscriptions/listen`, multi round-trip requests) to agents and servers alike, bridging between them: a server on either version works for an agent on either. It passes through resources (with subscriptions), prompts, completions, MCP Apps (`ui://` resources, app-only tools hidden from clients that don't render apps), Tasks (2025-11-25, and the 2026 `io.modelcontextprotocol/tasks` extension between parties that both speak it) and Skills over MCP.
 
 ## Skills
 
-mcp-hub installs Agent Skills the way [npx skills](https://skills.sh) does, in the same places, so the two interoperate: each skill in `~/.agents/skills/<name>` (Codex reads it there), a relative symlink from `~/.claude/skills/<name>` for Claude Code, and its source in `~/.agents/.skill-lock.json`.
+mcp-hub installs Agent Skills the way [npx skills](https://skills.sh) does and records them in the same lock file, `~/.agents/.skill-lock.json`. By default it keeps the skills it manages in its own store and links each one into `~/.agents/skills` (Codex reads it there) and `~/.claude/skills` (Claude Code), so each agent can be turned on or off per skill. `skills store npx` keeps them in `~/.agents/skills` itself, linked from `~/.claude/skills`, as npx skills does, so the two tools share the same copies.
 
 ```sh
 mcp-hub skills add owner/repo --list                    # what's in a source
 mcp-hub skills add owner/repo --skill some-skill
 mcp-hub skills update                                   # refresh everything installed from a source
 mcp-hub skills set some-skill --claude-code off --hub on
+mcp-hub skills show some-skill                          # its SKILL.md and files
+mcp-hub skills store npx                                # or hub: where installed skills live
 mcp-hub skills remove some-skill
 ```
 
@@ -33,25 +41,36 @@ The hub also serves skills to every agent over MCP (Skills over MCP, SEP-2640, m
 
 ## The Mac app
 
-MCP Hub (`mcp-hub-gui`, bundled as `MCP Hub.app` by `gui/scripts/bundle.sh`) is a window with a menu bar icon: Servers (add, edit, turn on or off, restart, remove), Skills (install from a source, update, remove, choose Claude Code and the hub per skill, server skills, skill folders) and Setup (start or stop the hub, keep it running, add it to Claude Code, import Claude Code's servers). It's a thin wrapper over the CLI: it reads `mcp-hub status --watch --json` and runs `mcp-hub --json …` for every action.
+MCP Hub (`mcp-hub-gui`, bundled as `MCP Hub.app` by `gui/scripts/bundle.sh`) is a window with a menu bar icon:
+
+- **Servers**: add (local or remote), edit, choose how each runs (shared, per session, per project), sign in, turn on or off, restart, move to an agent, remove.
+- **Skills**: browse skills.sh, install from a source, update, read a skill's SKILL.md, remove, choose Claude Code, agents and the hub per skill.
+- **Settings**: Dock and menu bar, where installed skills live, start at login, keep the hub running; and each agent's own MCP servers (Claude Code, Codex, Claude Desktop, Cursor, VS Code): add, edit, remove, move to the hub.
+
+It's a thin wrapper over the CLI: it reads `mcp-hub status --watch --json` and runs `mcp-hub --json …` for every action.
 
 ## CLI
 
 ```
 mcp-hub                    the MCP server an agent runs (the shim)
 mcp-hub status             hub, servers, sessions (--watch streams snapshots)
-mcp-hub servers            list; add, set, remove, enable, disable, restart, show
-mcp-hub skills             list; add, update, remove, set, enable, disable, folders add|remove
+mcp-hub servers            list; add, set (--mode, --url, --header), remove, enable, disable, restart, show
+mcp-hub servers move NAME --to AGENT [--keep]   run a hub server in an agent instead
+mcp-hub servers login|logout NAME               sign the hub in to (or out of) a remote server
+mcp-hub skills             list; add, update, check, remove, set, show, store, manage, folders add|remove
 mcp-hub sessions           connected agent sessions
-mcp-hub import             copy Claude Code's user-scope stdio servers into the hub (--dry-run, --force, --include)
-mcp-hub agents             how to connect agents; agents add claude-code
+mcp-hub import             copy Claude Code's user-scope stdio servers into the hub (--dry-run, --force)
+mcp-hub agents             how to connect agents; agents add|remove AGENT
+mcp-hub agents servers     each agent's own servers; add, set, remove, move (to the hub)
 mcp-hub start | stop       run the hub in the background, or stop it
 mcp-hub install | uninstall  run the hub as a LaunchAgent (com.austindrummond.mcp-hub.daemon)
-mcp-hub config             where things live
-mcp-hub daemon             run the hub in the foreground
+mcp-hub config             where things live; config client-metadata URL prints the OAuth client document
+mcp-hub daemon             run the hub in the foreground (--take-over replaces a running hub)
 ```
 
-Every command takes `--json`. While the hub runs, edits go through it and apply at once; otherwise they go straight to the config file. `import` never edits `~/.claude.json`: it prints the `claude mcp add`/`remove` commands that switch Claude Code over. Servers that can't be shared yet (porthole, glab) are left out unless `--include` names them.
+`AGENT` is `claude-code`, `codex`, `claude-desktop`, `cursor` or `vscode`. Claude Code and Codex are changed through their own CLIs; Claude Desktop, Cursor and VS Code through their JSON config files (only the servers, keeping everything else; a VS Code file with comments isn't rewritten). Each agent's config is backed up first, in `Data/backups/`.
+
+Every command takes `--json`. While the hub runs, edits go through it and apply at once; otherwise they go straight to the config file. `import` never edits `~/.claude.json`: it prints the `claude mcp add`/`remove` commands that switch Claude Code over; porthole comes in per session and glab per project.
 
 ## Config
 
@@ -69,13 +88,15 @@ mcp-hub follows Butler's layout:
  "servers": [
    {"name": "blender", "command": "uv",
     "args": ["run", "--directory", "/Users/me/blender-mcp", "blender-mcp"],
-    "env": {}, "enabled": true, "mode": "shared", "idleTimeoutSecs": 600}],
- "skills": {"folders": ["~/.agents/skills"], "disabled": ["github/review"]}}
+    "env": {}, "enabled": true, "mode": "shared", "idleTimeoutSecs": 600},
+   {"name": "linear", "url": "https://mcp.linear.app/mcp", "headers": {}}],
+ "skills": {"folders": ["~/.agents/skills"], "disabled": ["github/review"],
+            "served": ["review-pr"], "store": "npx"}}
 ```
 
-`cwd` is optional and defaults to your home folder. Only `mode: "shared"` runs in this version. An older `servers.json` at the top of the folder is moved into `Config/`.
+`cwd` is optional and defaults to your home folder (for per-project servers, the project folder). `mode` is `shared`, `per-session` or `per-project`. An older `servers.json` at the top of the folder is moved into `Config/`. OAuth sign-ins are in the Keychain (service "MCP Hub OAuth"), not in this file.
 
-Environment overrides (for tests and experiments): `MCP_HUB_HOME` (the whole folder), `MCP_HUB_SOCKET_DIR`, `MCP_HUB_LOG_DIR`, `MCP_HUB_CONFIG`, `MCP_HUB_PRIME_WAIT_SECS` (how long `initialize` waits for uncached servers, default 20).
+Environment overrides (for tests and experiments): `MCP_HUB_HOME` (the whole folder), `MCP_HUB_SOCKET_DIR`, `MCP_HUB_LOG_DIR`, `MCP_HUB_CONFIG`, `MCP_HUB_PRIME_WAIT_SECS` (how long `initialize` waits for uncached servers, default 20), `MCP_HUB_TOKEN_STORE=file` (sign-ins in files, not the Keychain), `MCP_HUB_OAUTH_CLIENT_URL` (where MCP Hub's OAuth client ID metadata document is served; without it MCP Hub registers itself with each authorization server).
 
 ## Embedding (Butler)
 
@@ -97,7 +118,7 @@ rootCmd.AddCommand(cli.NewCommand(cli.Options{
 go daemon.Run(ctx, daemon.Options{Layout: config.ButlerLayout(butlerRoot), Version: version})
 ```
 
-`client` talks to a running hub, `protocol` holds the report types, and `skills` is the skills manager.
+`client` talks to a running hub, `protocol` holds the report types, `skills` is the skills manager, `agents` reads and changes agents' MCP servers, and `oauth` signs in to remote servers. `cli.Options` and `daemon.Options` take `Tokens` (where sign-ins are kept) and `OAuthClientURL`.
 
 ## Build and test
 
@@ -109,6 +130,4 @@ cargo build --release -p mcp-hub-gui            # the Mac app (finds mcp-hub bes
 
 ## Roadmap
 
-- `per-session` and `per-project` modes, and per-project tool filtering using the cwd the shim reports.
-- 2026-07-28 for remote (Streamable HTTP) servers, and the Tasks extension's 2026 form.
-- A signed app bundle with updates.
+- A notarized release with updates (Sparkle), like Porthole's.
