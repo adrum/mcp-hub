@@ -78,6 +78,14 @@ func (s *Server) knownLegacy() bool {
 
 var errProbeExit = errors.New("it exited when asked server/discover; it starts with initialize from now on")
 
+// worthRetrying: starting the server again could help, because it never
+// started or it only died when probed (it starts with initialize now).
+func (s *Server) worthRetrying() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastError == "" || (s.probeKilled && s.crashes <= 2)
+}
+
 // probe asks server/discover. It returns the result when the server is
 // modern, nil when it's legacy (any other error, or no answer), and an
 // error when it can't be used (it exited, or speaks only versions the hub

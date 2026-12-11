@@ -339,6 +339,10 @@ func (h *Hub) callTool(s *Session, id any, params map[string]any) {
 			if srv.Info() != nil || !srv.Enabled() || !strings.HasPrefix(name, Sanitize(srv.Name)+"_") {
 				continue
 			}
+			if why := srv.snapshot().LastError; why != "" && !srv.worthRetrying() {
+				s.send(protocol.ToolError(id, fmt.Sprintf("%s isn't available: %s", srv.Name, why)))
+				return
+			}
 			if err := srv.ensureRunning(); err != nil {
 				s.send(protocol.ToolError(id, fmt.Sprintf("%s isn't available: %v", srv.Name, err)))
 				return
