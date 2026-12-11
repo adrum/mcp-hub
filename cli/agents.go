@@ -16,6 +16,7 @@ import (
 
 	"github.com/adrum/mcp-hub/agents"
 	"github.com/adrum/mcp-hub/config"
+	"github.com/adrum/mcp-hub/internal/proc"
 	"github.com/adrum/mcp-hub/oauth"
 	"github.com/adrum/mcp-hub/protocol"
 )
@@ -405,7 +406,7 @@ func (a *app) stopRunningHub(wait time.Duration) error {
 	if err != nil || st.PID <= 0 {
 		return nil
 	}
-	syscall.Kill(st.PID, syscall.SIGTERM)
+	proc.Signal(st.PID, syscall.SIGTERM)
 	deadline := time.Now().Add(wait)
 	for time.Now().Before(deadline) {
 		if c, err := a.dial(); err != nil {
@@ -415,7 +416,7 @@ func (a *app) stopRunningHub(wait time.Duration) error {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	syscall.Kill(st.PID, syscall.SIGKILL)
+	proc.Signal(st.PID, syscall.SIGKILL)
 	time.Sleep(300 * time.Millisecond)
 	return nil
 }

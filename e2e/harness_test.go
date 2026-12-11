@@ -1,3 +1,5 @@
+//go:build !windows
+
 // End-to-end tests: a real `mcp-hub daemon` on a private socket and home,
 // real shims (`mcp-hub` over stdio) as sessions, the fake MCP server as the
 // configured servers, and the CLI as UIs run it. Nothing here touches the

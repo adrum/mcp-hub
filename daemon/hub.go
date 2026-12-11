@@ -18,7 +18,6 @@ import (
 	"sort"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/adrum/mcp-hub/config"
@@ -140,24 +139,7 @@ func PrepareDir(dir string) error {
 	if !fi.IsDir() {
 		return fmt.Errorf("%s exists but is not a folder", dir)
 	}
-	if st, ok := fi.Sys().(*syscall.Stat_t); ok && int(st.Uid) != os.Getuid() {
-		return fmt.Errorf("%s is owned by uid %d, not %d; refusing to use it", dir, st.Uid, os.Getuid())
-	}
-	if fi.Mode().Perm()&0o077 != 0 {
-		return fmt.Errorf("%s has mode %o; it must not be group or world accessible (chmod 700 it)", dir, fi.Mode().Perm())
-	}
-	return nil
-}
-
-func socketInode(path string) uint64 {
-	fi, err := os.Lstat(path)
-	if err != nil {
-		return 0
-	}
-	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
-		return st.Ino
-	}
-	return 0
+	return checkPrivate(dir, fi)
 }
 
 // Run serves a hub on opts.Layout.Socket until ctx is done, the hub has

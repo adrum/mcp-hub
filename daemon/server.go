@@ -487,7 +487,7 @@ func (s *Server) openProcess(gen uint64, spec config.Server, l launchSpec) error
 	}
 	env = append(env, "PATH="+l.pathEnv)
 	cmd.Env = env
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	proc.NewGroup(cmd)
 	stdin, err1 := cmd.StdinPipe()
 	stdout, err2 := cmd.StdoutPipe()
 	stderr, err3 := cmd.StderrPipe()

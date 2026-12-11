@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 
 	"github.com/adrum/mcp-hub/protocol"
 )
@@ -31,10 +30,10 @@ func Edit(path string, f func(d *Doc) error) error {
 		return fmt.Errorf("can't lock %s: %w", path, err)
 	}
 	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+	if err := lockFile(lock); err != nil {
 		return fmt.Errorf("can't lock %s: %w", path, err)
 	}
-	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	defer unlockFile(lock)
 
 	text, err := ReadText(path)
 	if err != nil {

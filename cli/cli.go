@@ -25,6 +25,7 @@ import (
 	"github.com/adrum/mcp-hub/client"
 	"github.com/adrum/mcp-hub/config"
 	"github.com/adrum/mcp-hub/daemon"
+	"github.com/adrum/mcp-hub/internal/proc"
 	"github.com/adrum/mcp-hub/oauth"
 	"github.com/adrum/mcp-hub/protocol"
 	"github.com/adrum/mcp-hub/skills"
@@ -374,7 +375,7 @@ func (a *app) startBackground(idle int) error {
 	cmd.Dir = "/"
 	cmd.Stderr = log
 	cmd.Env = append(os.Environ(), fmt.Sprintf("MCP_HUB_IDLE_EXIT=%d", idle))
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	proc.Detach(cmd)
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("can't start the hub: %w", err)
 	}
@@ -439,7 +440,7 @@ func (a *app) stopCmd() *cobra.Command {
 			if a.LaunchAgentLabel != "" && a.launchAgentInstalled() && config.IsDefault() {
 				return fmt.Errorf("the LaunchAgent keeps the hub running; run `%s uninstall` to stop it for good", a.Use)
 			}
-			if err := syscall.Kill(st.PID, syscall.SIGTERM); err != nil {
+			if err := proc.Signal(st.PID, syscall.SIGTERM); err != nil {
 				return fmt.Errorf("can't stop pid %d: %w", st.PID, err)
 			}
 			msg := "Stopped the hub"
