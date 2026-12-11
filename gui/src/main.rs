@@ -99,6 +99,9 @@ struct State {
     add_url: TextEdit,
     editing: Option<Editing>,
     removing: Option<String>,
+    /// The hub server being moved to an agent, and whether to keep it too.
+    moving: Option<String>,
+    moving_keep: bool,
     // Skills
     /// Searching skills.sh.
     browse: TextEdit,
@@ -924,6 +927,21 @@ fn server_row(p: Palette, st: &State, srv: &Value) -> El {
                 false => glyph_button(p, format!("edit-{name}"), &glyphs::GEAR, format!("Edit {name}"))
                     .on_press(move |st: &mut State| start_edit(st, edit.clone())),
             })
+            .child({
+                let mv = name.clone();
+                glyph_button(p, format!("move-{name}"), &glyphs::MOVE_OUT, format!("Move {name} to an agent")).on_press(move |st: &mut State| {
+                    if st.moving.as_deref() == Some(mv.as_str()) {
+                        st.moving = None;
+                        return;
+                    }
+                    st.moving = Some(mv.clone());
+                    st.moving_keep = false;
+                    st.editing = None;
+                    if st.agent_servers.is_none() {
+                        settings::load_agents(st);
+                    }
+                })
+            })
             .child(
                 glyph_button(p, format!("remove-{name}"), &glyphs::TRASH, format!("Remove {name}"))
                     .on_press(move |st: &mut State| st.removing = Some(ask.clone())),
@@ -955,7 +973,83 @@ fn server_row(p: Palette, st: &State, srv: &Value) -> El {
     if let Some(e) = st.editing.as_ref().filter(|e| e.name == name) {
         card = card.child(edit_form(p, st, e));
     }
+    if st.moving.as_deref() == Some(name.as_str()) {
+        card = card.child(move_panel(p, st, &name, b(srv, &["remote"])));
+    }
     card
+}
+
+/// Move a hub server to one of the installed agents (or copy it, keeping
+/// it in the hub too).
+fn move_panel(p: Palette, st: &State, name: &str, remote: bool) -> El {
+    let mut agents = row().gap(6.0).center_y().flex_wrap();
+    let mut note_text = String::new();
+    match st.agent_servers.as_ref() {
+        None => agents = agents.child(spinner(p, 16.0)),
+        Some(v) => {
+            for rep in list(v, &["agents"]) {
+                if !b(rep, &["installed"]) {
+                    continue;
+                }
+                let (id, label) = (s(rep, &["agent"]).to_string(), s(rep, &["name"]).to_string());
+                if remote && id == "claude-desktop" {
+                    note_text = "Claude Desktop adds remote servers under Settings › Connectors.".into();
+                    continue;
+                }
+                let key = format!("move-{name}-{id}");
+                let (server, keep) = (name.to_string(), st.moving_keep);
+                agents = agents.child(match busy_button(p, st, &key, &label, false) {
+                    None => spinner(p, 16.0),
+                    Some(btn) => btn.on_press(move |st: &mut State| {
+                        let mut argv = args(&["servers", "move", &server, "--to", &id]);
+                        if keep {
+                            argv.push("--keep".into());
+                        }
+                        run(st, &format!("move-{server}-{id}"), argv, |st, tx, r| match r {
+                            Ok(v) => {
+                                st.moving = None;
+                                settings::load_agents(st);
+                                let done = list(&v, &["results"]).first().map(|r| s(r, &["status"]) == "copied").unwrap_or(false);
+                                toast(st, tx, if done { "Copied to the agent; it stays in the hub too" } else { "Moved to the agent" }, false);
+                            }
+                            Err(e) => toast(st, tx, e, true),
+                        });
+                    }),
+                });
+            }
+        }
+    }
+    let keep = st.moving_keep;
+    let mut panel = col()
+        .key(format!("move-panel-{name}"))
+        .w_full()
+        .px(14.0)
+        .pb(12.0)
+        .pl(56.0)
+        .gap(8.0)
+        .transition(Transition::opacity())
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(text(format!("Run {name} in an agent instead")).font(font(12.0, 600.0)).color(p.text))
+                .child(spacer())
+                .child(text("Keep it in the hub too").font(font(11.5, 500.0)).color(p.secondary))
+                .child(switch(p, keep).key(format!("move-keep-{name}")).label("Keep it in the hub too").on_press(move |st: &mut State| st.moving_keep = !keep)),
+        )
+        .child(agents);
+    if !note_text.is_empty() {
+        panel = panel.child(note(p, &note_text));
+    }
+    panel.child(note(
+        p,
+        if keep {
+            "The agent gets its own copy; every other agent keeps getting it through the hub."
+        } else {
+            "The agent runs its own copy, and the hub stops serving it, so other agents lose it unless they have their own."
+        },
+    ))
 }
 
 fn edit_form(p: Palette, st: &State, e: &Editing) -> El {
@@ -1914,6 +2008,8 @@ fn new_state(me: AppHandle<State>) -> State {
         add_url: TextEdit::new(""),
         editing: None,
         removing: None,
+        moving: None,
+        moving_keep: false,
         browse: TextEdit::new(""),
         found: None,
         audits: std::collections::BTreeMap::new(),

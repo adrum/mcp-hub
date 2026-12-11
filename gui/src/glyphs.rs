@@ -149,3 +149,11 @@ glyph!(
     "spinner",
     r#"<path d="M12 4a8 8 0 0 1 8 8" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>"#,
 );
+// An arrow leaving a box: move a server out of the hub.
+glyph!(
+    MOVE_OUT,
+    "move-out",
+    r#"<path d="M10.5 5.5H7c-.8 0-1.5.7-1.5 1.5v10c0 .8.7 1.5 1.5 1.5h10c.8 0 1.5-.7 1.5-1.5v-3.5M13.5 5.5h5v5M18.5 5.5l-7 7""#,
+    stroke!(),
+    "/>",
+);
