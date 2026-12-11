@@ -37,7 +37,8 @@ func (a *app) serveSkill(h skills.Home, name string, on bool) error {
 		return a.setServed(name, on)
 	}
 	if cfg, err := config.Load(a.layout().ConfigFile); err == nil {
-		for _, d := range cfg.SkillFolders {
+		cfg.BuiltinSkillFolders = a.BuiltinSkillFolders
+		for _, d := range cfg.AllSkillFolders() {
 			dir := config.Expand(d, a.layout().BaseDir())
 			if _, err := os.Stat(filepath.Join(dir, name, "SKILL.md")); err == nil {
 				return a.setHubSkill(name, on)
@@ -228,7 +229,8 @@ func (a *app) skillFolder(name string) string {
 		}
 	}
 	if cfg, err := config.Load(a.layout().ConfigFile); err == nil {
-		for _, d := range cfg.SkillFolders {
+		cfg.BuiltinSkillFolders = a.BuiltinSkillFolders
+		for _, d := range cfg.AllSkillFolders() {
 			dir := filepath.Join(config.Expand(d, a.layout().BaseDir()), name)
 			if _, err := os.Stat(filepath.Join(dir, "SKILL.md")); err == nil {
 				return dir

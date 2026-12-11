@@ -70,6 +70,9 @@ type Options struct {
 	// OAuthClient is how `servers login` presents itself to authorization
 	// servers (oauth.DefaultClient, "MCP Hub", when its Name is empty).
 	OAuthClient oauth.ClientInfo
+	// BuiltinSkillFolders are folders of skills the embedding app ships,
+	// served over MCP unless turned off (see daemon.Options).
+	BuiltinSkillFolders []string
 }
 
 func (o *Options) defaults() {
@@ -343,6 +346,7 @@ func (a *app) daemonOptions(idle, prime time.Duration) daemon.Options {
 	home := a.baseSkillsHome()
 	o.SkillsHome = &home
 	o.Tokens = a.Tokens
+	o.BuiltinSkillFolders = a.BuiltinSkillFolders
 	if a.LaunchAgentLabel != "" {
 		o.LaunchAgent = a.launchAgentState
 	}

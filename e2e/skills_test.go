@@ -511,3 +511,56 @@ func TestSkillsCanBeTurnedOffAndOn(t *testing.T) {
 	e.cli("skills", "enable", "notes")
 	waitFor(t, "notes to come back", func() bool { return len(allSkills(t, s)) == 2 })
 }
+
+// Skill folders an embedding app ships are served by default, reported as
+// built in (kind "app"), turned off and on with skills set --hub, and
+// can't be removed like configured folders.
+func TestBuiltinSkillFolders(t *testing.T) {
+	e := newEnv(t)
+	shipped := filepath.Join(e.root, "App.app", "Contents", "Resources", "Skills")
+	writeSkill(t, filepath.Join(shipped, "appskill"), "appskill", "Ships with the app.", "# appskill\n")
+	e.bin = embedBin
+	e.extra = []string{"EMBED_SKILL_FOLDERS=" + shipped}
+	e.writeConfig(e.fake("echo", []string{"echo"}))
+	e.startDaemon()
+	s := e.shim()
+	s.initialize()
+	served := func() bool {
+		for _, x := range dig(s.request("skills/list", map[string]any{}), "result", "skills").([]any) {
+			if strings.Contains(fmt.Sprint(dig(x, "uri")), "appskill") {
+				return true
+			}
+		}
+		return false
+	}
+	if !served() {
+		t.Fatal("the app's skill isn't served")
+	}
+	rep := e.cli("skills")
+	var info map[string]any
+	for _, x := range rep["skills"].([]any) {
+		if dig(x, "name") == "appskill" {
+			info = x.(map[string]any)
+		}
+	}
+	if info == nil || info["builtin"] != true || info["kind"] != "app" || info["enabled"] != true {
+		t.Fatalf("report: %v", rep["skills"])
+	}
+	if f := dig(rep, "folders", 0); dig(f, "builtin") != true {
+		t.Fatalf("folders: %v", rep["folders"])
+	}
+	if r := e.cli("skills", "set", "appskill", "--hub", "off"); r["exitError"] != nil {
+		t.Fatal(r)
+	}
+	waitFor(t, "the app's skill to stop being served", func() bool { return !served() })
+	if r := e.cli("skills", "set", "appskill", "--hub", "on"); r["exitError"] != nil {
+		t.Fatal(r)
+	}
+	waitFor(t, "the app's skill to be served again", served)
+	if r := e.cli("skills", "folders", "remove", shipped); r["error"] == nil {
+		t.Fatalf("removed a built-in folder: %v", r)
+	}
+	if b, _ := os.ReadFile(e.configFile()); strings.Contains(string(b), "Resources/Skills") {
+		t.Fatalf("the built-in folder went into the config: %s", b)
+	}
+}

@@ -179,6 +179,9 @@ type SkillInfo struct {
 	Server  string `json:"server,omitempty"`
 	Files   int    `json:"files,omitempty"`
 	Enabled bool   `json:"enabled"`
+	// Builtin: from a skill folder the embedding app ships (kind "app").
+	Builtin bool   `json:"builtin,omitempty"`
+	Kind    string `json:"kind,omitempty"`
 	// ID is what `skills enable/disable` takes: the name for a local skill,
 	// server/name for a server's.
 	ID string `json:"id"`
@@ -189,6 +192,8 @@ type SkillFolder struct {
 	Path   string `json:"path"`
 	Exists bool   `json:"exists"`
 	Skills int    `json:"skills"`
+	// Builtin: the embedding app ships it; it can't be removed.
+	Builtin bool `json:"builtin,omitempty"`
 }
 
 // SkillsReport lists skill folders and every skill.

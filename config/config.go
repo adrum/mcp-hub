@@ -53,6 +53,9 @@ type Config struct {
 	Skipped []protocol.Skipped
 	// SkillFolders as written (see Expand).
 	SkillFolders []string
+	// BuiltinSkillFolders are folders of skills the embedding app ships
+	// (Butler's): served like SkillFolders, but never in the file.
+	BuiltinSkillFolders []string
 	// DisabledSkills are skill ids (a local skill's name, or server/name)
 	// the hub doesn't serve.
 	DisabledSkills []string
@@ -449,4 +452,26 @@ func SortedKeys(m map[string]string) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// AllSkillFolders are the configured skill folders, then the built-in ones
+// not already listed.
+func (c *Config) AllSkillFolders() []string {
+	out := append([]string{}, c.SkillFolders...)
+	for _, b := range c.BuiltinSkillFolders {
+		if !slices.Contains(out, b) {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// IsBuiltinSkillFolder reports whether dir (expanded) is a built-in one.
+func (c *Config) IsBuiltinSkillFolder(dir, base string) bool {
+	for _, b := range c.BuiltinSkillFolders {
+		if Expand(b, base) == dir {
+			return true
+		}
+	}
+	return false
 }

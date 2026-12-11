@@ -51,6 +51,10 @@ type Options struct {
 	LaunchAgent func() string
 	// SkillsHome is where installed skills live (default skills.DefaultHome).
 	SkillsHome *skills.Home
+	// BuiltinSkillFolders are folders of skills the embedding app ships
+	// (Butler.app's Resources/Skills): served like configured skill folders
+	// unless turned off, but not in the config file and not removable.
+	BuiltinSkillFolders []string
 	// Builtin are servers the embedding app supplies, such as Butler's own
 	// MCP server. They run like configured servers but aren't in the config
 	// file, so they can't be edited or removed there; a configured server
@@ -342,6 +346,11 @@ func (h *Hub) reloadConfig() {
 
 func (h *Hub) applyConfig(cfg *config.Config) {
 	cfg = withBuiltins(cfg, h.opts.Builtin)
+	if len(h.opts.BuiltinSkillFolders) > 0 {
+		c := *cfg
+		c.BuiltinSkillFolders = h.opts.BuiltinSkillFolders
+		cfg = &c
+	}
 	for _, s := range cfg.Skipped {
 		logf("mcp-hub: skipping %q: %s", s.Name, s.Reason)
 	}
@@ -378,7 +387,7 @@ func (h *Hub) applyConfig(cfg *config.Config) {
 			dirs = append(dirs, store)
 		}
 	}
-	for _, d := range cfg.SkillFolders {
+	for _, d := range cfg.AllSkillFolders() {
 		if dir := config.Expand(d, h.opts.Layout.BaseDir()); !slices.Contains(dirs, dir) {
 			dirs = append(dirs, dir)
 		}
@@ -750,7 +759,7 @@ func (h *Hub) skillsReport() protocol.SkillsReport {
 		if ls.Skills[n].Root == store {
 			continue // in Installed
 		}
-		rep.Skills = append(rep.Skills, localSkillInfo(ls.Skills[n], !cfg.SkillDisabled(n)))
+		rep.Skills = append(rep.Skills, markBuiltin(localSkillInfo(ls.Skills[n], !cfg.SkillDisabled(n)), cfg, ls.Skills[n].Root, h.opts.Layout.BaseDir()))
 	}
 	c := h.catalog()
 	slugOf := map[string]string{}
@@ -797,14 +806,23 @@ func localSkillInfo(s *LocalSkill, enabled bool) protocol.SkillInfo {
 	}
 }
 
+// markBuiltin marks a skill from a built-in skill folder.
+func markBuiltin(i protocol.SkillInfo, cfg *config.Config, root, base string) protocol.SkillInfo {
+	if cfg.IsBuiltinSkillFolder(root, base) {
+		i.Builtin, i.Kind = true, "app"
+	}
+	return i
+}
+
 // SkillsFromConfig is the skills report without a running hub: the
 // configured folders and the skills in them (servers' skills need the hub).
 func SkillsFromConfig(cfg *config.Config, l config.Layout) protocol.SkillsReport {
 	rep := protocol.SkillsReport{Folders: []protocol.SkillFolder{}, Skills: []protocol.SkillInfo{}, Installed: []protocol.InstalledSkill{}}
-	for _, f := range cfg.SkillFolders {
+	for _, f := range cfg.AllSkillFolders() {
 		dir := config.Expand(f, l.BaseDir())
 		fi, err := os.Stat(dir)
-		rep.Folders = append(rep.Folders, protocol.SkillFolder{Path: f, Exists: err == nil && fi.IsDir(), Skills: config.CountSkills(dir)})
+		rep.Folders = append(rep.Folders, protocol.SkillFolder{Path: f, Exists: err == nil && fi.IsDir(), Skills: config.CountSkills(dir),
+			Builtin: cfg.IsBuiltinSkillFolder(dir, l.BaseDir())})
 	}
 	return rep
 }
@@ -838,14 +856,14 @@ func LocalSkillsReport(cfg *config.Config, l config.Layout, home skills.Home) pr
 	rep.Installed = installedSkills(cfg, l, home)
 	rep.Store = config.Tilde(home.Store)
 	rep.StoreKind = home.StoreKind()
-	dirs := make([]string, len(cfg.SkillFolders))
-	for i, d := range cfg.SkillFolders {
-		dirs[i] = config.Expand(d, l.BaseDir())
+	var dirs []string
+	for _, d := range cfg.AllSkillFolders() {
+		dirs = append(dirs, config.Expand(d, l.BaseDir()))
 	}
 	SetLogOutput(discard{})
 	ls := scanSkills(dirs)
 	for _, n := range ls.Order {
-		rep.Skills = append(rep.Skills, localSkillInfo(ls.Skills[n], !cfg.SkillDisabled(n)))
+		rep.Skills = append(rep.Skills, markBuiltin(localSkillInfo(ls.Skills[n], !cfg.SkillDisabled(n)), cfg, ls.Skills[n].Root, l.BaseDir()))
 	}
 	return rep
 }
@@ -1001,6 +1019,9 @@ func (h *Hub) control(c *protocol.Conn, method string, params map[string]any) (a
 	case protocol.MethodSkillFolderAdd:
 		return h.edited(config.AddSkillFolder(path, p.Path))
 	case protocol.MethodSkillFolderDel:
+		if h.config().IsBuiltinSkillFolder(config.Expand(p.Path, h.opts.Layout.BaseDir()), h.opts.Layout.BaseDir()) {
+			return nil, &protocol.RPCError{Code: protocol.InvalidParams, Message: "that's a built-in skill folder; turn its skills off instead"}
+		}
 		return h.edited(config.RemoveSkillFolder(path, p.Path))
 	case protocol.MethodSkillServe:
 		if p.Enabled == nil {

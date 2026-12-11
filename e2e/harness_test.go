@@ -25,6 +25,7 @@ import (
 
 var (
 	hubBin   string
+	embedBin string
 	fakeBin  string
 	agentBin string
 )
@@ -39,7 +40,8 @@ func TestMain(m *testing.M) {
 	hubBin = filepath.Join(dir, "mcp-hub")
 	fakeBin = filepath.Join(dir, "mcp-hub-fake-server")
 	agentBin = filepath.Join(dir, "fake-agent")
-	for _, b := range [][2]string{{hubBin, "../cmd/mcp-hub"}, {fakeBin, "./fakeserver"}, {agentBin, "./fakeagent"}} {
+	embedBin = filepath.Join(dir, "embedded-hub")
+	for _, b := range [][2]string{{hubBin, "../cmd/mcp-hub"}, {fakeBin, "./fakeserver"}, {agentBin, "./fakeagent"}, {embedBin, "./embedded"}} {
 		args := []string{"build", "-o", b[0]}
 		if os.Getenv("MCP_HUB_TEST_RACE") != "" {
 			args = append(args, "-race")
@@ -61,6 +63,15 @@ type env struct {
 	done   chan struct{}
 	// extra environment for the CLI and daemon.
 	extra []string
+	// bin runs instead of mcp-hub (an embedding app's build).
+	bin string
+}
+
+func (e *env) hub() string {
+	if e.bin != "" {
+		return e.bin
+	}
+	return hubBin
 }
 
 func newEnv(t *testing.T) *env {
@@ -174,7 +185,7 @@ func (e *env) writeConfigDoc(doc map[string]any) {
 func (e *env) startDaemon() {
 	e.t.Helper()
 	log, _ := os.OpenFile(filepath.Join(e.root, "daemon.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-	cmd := exec.Command(hubBin, "daemon")
+	cmd := exec.Command(e.hub(), "daemon")
 	cmd.Env = e.environ()
 	cmd.Stderr = log
 	if err := cmd.Start(); err != nil {
@@ -228,7 +239,7 @@ func (e *env) cli(args ...string) map[string]any {
 }
 
 func (e *env) cliRaw(args ...string) ([]byte, error) {
-	cmd := exec.Command(hubBin, args...)
+	cmd := exec.Command(e.hub(), args...)
 	cmd.Env = e.environ()
 	cmd.Dir = e.root
 	return cmd.Output()
@@ -282,7 +293,7 @@ func (e *env) shim() *shim {
 // shimIn is a session whose agent runs in dir.
 func (e *env) shimIn(dir string) *shim {
 	e.t.Helper()
-	cmd := exec.Command(hubBin)
+	cmd := exec.Command(e.hub())
 	cmd.Dir = dir
 	// If a shim ever has to start a hub of its own (it shouldn't here), that
 	// hub leaves soon instead of lingering.

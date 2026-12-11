@@ -58,6 +58,7 @@ func (a *app) snapshot(c *client.Client) protocol.Snapshot {
 	}
 	snap.Servers = daemon.OfflineServers(cfg, l)
 	snap.Status.Servers = len(snap.Servers.Servers)
+	cfg.BuiltinSkillFolders = a.BuiltinSkillFolders
 	snap.Skills = daemon.LocalSkillsReport(cfg, l, a.skillsHome())
 	snap.Status.Skills = len(snap.Skills.Skills)
 	return snap
