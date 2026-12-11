@@ -655,7 +655,11 @@ func List(h Home, served func(name string) bool, folderServed func(name string) 
 		switch {
 		case m.Managed:
 			m.Path = h.storePath(name)
+			m.Store = "this"
 			m.Hub = served != nil && served(name)
+		case h.otherStore(name) != "":
+			m.Path = h.otherStore(name)
+			m.Store = "other"
 		case m.AgentsLink == "folder":
 			m.Path = filepath.Join(h.Canonical, name)
 			m.Hub = folderServed != nil && folderServed(name)
@@ -760,6 +764,12 @@ func trash(dir string) error {
 // different ones need keep ("agents" or "claude") to say which stays, and
 // the other goes to the Trash.
 func Manage(h Home, name, keep string) error {
+	if dir := h.otherStore(name); dir != "" {
+		return h.adoptFromOtherStore(name, dir)
+	}
+	if h.managed(name) && !h.NPX() {
+		return h.settleAgentCopy(name, keep)
+	}
 	if h.managed(name) && !(h.NPX() && linkState(h.Claude, name) == "folder") {
 		return fmt.Errorf("%s is already managed by MCP Hub", name)
 	}

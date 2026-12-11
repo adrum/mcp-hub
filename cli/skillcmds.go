@@ -19,6 +19,37 @@ import (
 )
 
 // setServed has the hub serve a managed skill over MCP, or stop.
+// serveSkill turns serving a skill over MCP on or off: a skill in this
+// store goes on (or off) the served list; one in a folder the hub serves is
+// turned on or off there. Anything else is an error, not a silent no-op.
+func (a *app) serveSkill(h skills.Home, name string, on bool) error {
+	list, err := skills.List(h, nil, nil)
+	if err != nil {
+		return err
+	}
+	var found *protocol.InstalledSkill
+	for i := range list {
+		if list[i].Name == name {
+			found = &list[i]
+		}
+	}
+	if found != nil && found.Managed {
+		return a.setServed(name, on)
+	}
+	if cfg, err := config.Load(a.layout().ConfigFile); err == nil {
+		for _, d := range cfg.SkillFolders {
+			dir := config.Expand(d, a.layout().BaseDir())
+			if _, err := os.Stat(filepath.Join(dir, name, "SKILL.md")); err == nil {
+				return a.setHubSkill(name, on)
+			}
+		}
+	}
+	if found == nil {
+		return fmt.Errorf("no installed skill named %s", name)
+	}
+	return fmt.Errorf("%s isn't in this hub's store or a folder the hub serves; manage it first (`skills manage %s`)", name, name)
+}
+
 func (a *app) setServed(name string, on bool) error {
 	if c, err := a.dial(); err == nil {
 		defer c.Close()
@@ -398,7 +429,7 @@ func (a *app) skillSetCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				if err := a.setServed(name, on); err != nil {
+				if err := a.serveSkill(h, name, on); err != nil {
 					return err
 				}
 				done = append(done, "hub "+map[bool]string{true: "on", false: "off"}[on])
@@ -479,7 +510,7 @@ func (a *app) skillManageCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&all, "all", false, "every skill that lives in an agent's folder (but those with two different copies)")
-	cmd.Flags().StringVar(&keep, "keep", "", "for a skill with two different copies: agents or claude")
+	cmd.Flags().StringVar(&keep, "keep", "", "for a skill with two different copies: agents or claude (both agents' folders), or store or agent (this store and an agent's folder)")
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "don't ask first")
 	return cmd
 }

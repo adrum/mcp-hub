@@ -147,3 +147,114 @@ func moveSkill(h Home, name, from, to string) error {
 	}
 	return nil
 }
+
+// Keep values for a skill in this store that also has its own folder in an
+// agent's folder.
+const (
+	KeepStore = "store"
+	KeepAgent = "agent"
+)
+
+// otherStore is the folder a skill's links lead to when that's another
+// MCP Hub's store (not this one, not an app's bundle), else "".
+func (h Home) otherStore(name string) string {
+	if h.managed(name) {
+		return ""
+	}
+	for _, dir := range []string{h.Canonical, h.Claude} {
+		if linkState(dir, name) != "link" {
+			continue
+		}
+		t, err := filepath.EvalSymlinks(filepath.Join(dir, name))
+		if err != nil || strings.Contains(t, ".app/") {
+			continue
+		}
+		parent := filepath.Dir(t)
+		store, _ := filepath.EvalSymlinks(h.Store)
+		if parent == store || parent == h.Store {
+			continue
+		}
+		// An MCP Hub store: a "skills" folder of a folder named for MCP Hub
+		// (the app's Data/skills, Butler's Data/mcp-hub/skills).
+		if filepath.Base(parent) == "skills" && strings.Contains(strings.ToLower(parent), "mcp-hub") {
+			if _, err := os.Stat(filepath.Join(t, "SKILL.md")); err == nil {
+				return t
+			}
+		}
+	}
+	return ""
+}
+
+// adoptFromOtherStore moves a skill from another MCP Hub's store into this
+// one and points the agents' links at it.
+func (h Home) adoptFromOtherStore(name, from string) error {
+	dest := h.storePath(name)
+	if err := os.MkdirAll(h.Store, 0o755); err != nil {
+		return err
+	}
+	if err := os.Rename(from, dest); err != nil {
+		if err := copyDir(from, dest); err != nil {
+			os.RemoveAll(dest)
+			return err
+		}
+		if err := os.RemoveAll(from); err != nil {
+			return err
+		}
+	}
+	for _, dir := range []string{h.Canonical, h.Claude} {
+		if linkState(dir, name) != "link" {
+			continue
+		}
+		if t := mustReadlink(filepath.Join(dir, name)); t == from || filepath.Clean(t) == filepath.Clean(from) || !exists(filepath.Join(dir, name)) {
+			dropLink(dir, name)
+			if !h.ownFolder(map[string]string{h.Canonical: AgentAgents, h.Claude: AgentClaude}[dir]) {
+				if err := ensureLink(dir, name, dest); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func exists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+// settleAgentCopy: a skill in this store also has its own folder in an
+// agent's folder. Identical copies become one; for different ones keep
+// says which stays (store or agent), and the other goes to the Trash.
+// Either way the agent's folder ends up linking to the store.
+func (h Home) settleAgentCopy(name, keep string) error {
+	var agentDir string
+	for _, dir := range []string{h.Canonical, h.Claude} {
+		if linkState(dir, name) == "folder" {
+			agentDir = dir
+		}
+	}
+	if agentDir == "" {
+		return fmt.Errorf("%s is already managed by MCP Hub", name)
+	}
+	store, agent := h.storePath(name), filepath.Join(agentDir, name)
+	same := folderHash(store) == folderHash(agent)
+	switch {
+	case same || keep == KeepStore:
+		if err := trash(agent); err != nil {
+			return fmt.Errorf("can't move %s to the Trash: %v", config.Tilde(agent), err)
+		}
+	case keep == KeepAgent:
+		if err := trash(store); err != nil {
+			return fmt.Errorf("can't move %s to the Trash: %v", config.Tilde(store), err)
+		}
+		if err := os.Rename(agent, store); err != nil {
+			if err := copyDir(agent, store); err != nil {
+				return err
+			}
+			os.RemoveAll(agent)
+		}
+	default:
+		return fmt.Errorf("%s has a different copy in MCP Hub's store and in %s; choose which to keep (store or agent)", name, config.Tilde(agentDir))
+	}
+	return ensureLink(agentDir, name, store)
+}

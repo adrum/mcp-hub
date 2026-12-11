@@ -211,9 +211,9 @@ type Edited struct {
 // ImportRequest asks to copy an agent config's stdio servers into the hub.
 type ImportRequest struct {
 	// From is the agent config (default ~/.claude.json).
-	From    string   `json:"from,omitempty"`
-	DryRun  bool     `json:"dryRun,omitempty"`
-	Force   bool     `json:"force,omitempty"`
+	From   string `json:"from,omitempty"`
+	DryRun bool   `json:"dryRun,omitempty"`
+	Force  bool   `json:"force,omitempty"`
 	// Include is ignored: no server is left out any more.
 	Include []string `json:"include,omitempty"`
 }
@@ -283,9 +283,13 @@ type InstalledSkill struct {
 	// Agents that get it: claude-code (in ~/.claude/skills), agents (in
 	// ~/.agents/skills, for Codex and npx skills) and hub (served over MCP).
 	Agents []string `json:"agents"`
-	// Managed: its files live in MCP Hub's store and agents get symlinks,
-	// which MCP Hub can turn on and off per agent.
+	// Managed: its files live in this hub's store and agents get symlinks,
+	// which `skills set` turns on and off per agent.
 	Managed bool `json:"managed"`
+	// Store is "this" for a managed skill, "other" for one whose links lead
+	// into another MCP Hub's store (Path is where): `skills manage` moves
+	// it into this one and relinks.
+	Store string `json:"store,omitempty"`
 	// Claude and AgentsLink say what's in ~/.claude/skills and
 	// ~/.agents/skills for it: "link", "folder" or "".
 	Claude     string `json:"claude"`

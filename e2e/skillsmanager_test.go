@@ -388,3 +388,75 @@ func TestSkillsStoreFollowsNpxSkillsLayout(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+// skills set --hub only reports what it did; errors come back as JSON;
+// a skill linked from another MCP Hub's store shows as such and moves into
+// this one; a different copy in this store and an agent's folder needs
+// --keep store|agent.
+func TestSkillsStoresAndErrorsForEmbedders(t *testing.T) {
+	e := newEnv(t)
+	repo := filepath.Join(e.root, "repo")
+	gitRepo(t, repo, "alpha")
+	e.writeConfig(e.fake("echo", []string{"echo"}))
+	e.startDaemon()
+	if r := e.cli("skills", "add", "file://"+repo, "--skill", "alpha"); r["exitError"] != nil {
+		t.Fatal(r)
+	}
+	if r := e.cli("skills", "set", "alpha", "--hub", "on"); r["exitError"] != nil {
+		t.Fatal(r)
+	}
+	if got := installed(e)["alpha"]; got["hub"] != true || got["managed"] != true || got["store"] != "this" {
+		t.Fatalf("alpha after --hub on: %v", got)
+	}
+
+	// A missing skill is an error, as JSON on stdout.
+	out, err := e.cliRaw("--json", "skills", "set", "nope", "--hub", "on")
+	var v map[string]any
+	if err == nil || json.Unmarshal(out, &v) != nil || !strings.Contains(fmt.Sprint(v["error"]), "nope") {
+		t.Fatalf("err %v, out %s", err, out)
+	}
+	if out, _ := e.cliRaw("--json", "servers", "show"); !strings.HasPrefix(strings.TrimSpace(string(out)), "{") {
+		t.Fatalf("argument error isn't JSON: %s", out)
+	}
+
+	// Linked from another MCP Hub's store (the standalone app's, say).
+	other := filepath.Join(e.root, "otherapp", "mcp-hub", "Data", "skills", "beta")
+	writeSkill(t, other, "beta", "Beta.", "# beta\n")
+	agentsDir := filepath.Join(e.userHome(), ".agents", "skills")
+	claudeDir := filepath.Join(e.userHome(), ".claude", "skills")
+	os.MkdirAll(claudeDir, 0o755)
+	os.Symlink(other, filepath.Join(agentsDir, "beta"))
+	os.Symlink(other, filepath.Join(claudeDir, "beta"))
+	got := installed(e)["beta"]
+	if got["managed"] != false || got["store"] != "other" || !strings.HasSuffix(fmt.Sprint(got["path"]), "/beta") {
+		t.Fatalf("beta: %v", got)
+	}
+	if r := e.cli("skills", "set", "beta", "--agents", "off"); r["error"] == nil {
+		t.Fatal("set worked on another store's skill")
+	}
+	if r := e.cli("skills", "manage", "beta", "-y"); r["exitError"] != nil {
+		t.Fatal(r)
+	}
+	if got := installed(e)["beta"]; got["managed"] != true || got["store"] != "this" {
+		t.Fatalf("beta after manage: %v", got)
+	}
+	for _, d := range []string{agentsDir, claudeDir} {
+		if linkTarget(t, filepath.Join(d, "beta")) != e.store("beta") {
+			t.Fatalf("%s/beta doesn't link to the store", d)
+		}
+	}
+
+	// A different copy in an agent's folder: --keep agent wins.
+	os.Remove(filepath.Join(claudeDir, "alpha"))
+	writeSkill(t, filepath.Join(claudeDir, "alpha"), "alpha", "Edited alpha.", "# alpha edited\n")
+	if r := e.cli("skills", "manage", "alpha", "-y"); r["error"] == nil {
+		t.Fatal("managed a conflicting copy without --keep")
+	}
+	if r := e.cli("skills", "manage", "alpha", "--keep", "agent", "-y"); r["exitError"] != nil || len(r["results"].([]any)) != 1 {
+		t.Fatal(r)
+	}
+	b, _ := os.ReadFile(filepath.Join(e.store("alpha"), "SKILL.md"))
+	if !strings.Contains(string(b), "edited") || linkTarget(t, filepath.Join(claudeDir, "alpha")) != e.store("alpha") {
+		t.Fatalf("store copy: %s", b)
+	}
+}
