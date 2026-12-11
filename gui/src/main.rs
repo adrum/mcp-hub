@@ -1630,12 +1630,15 @@ fn installed_row(p: Palette, st: &State, i: &Value) -> El {
         );
     }
     if b(i, &["managed"]) {
+        // In the npx skills layout ~/.agents/skills holds the skill itself.
+        let npx = s(&st.snap, &["skills", "storeKind"]) == "npx";
         let pill = |label: &'static str, on: bool, flag: &'static str| {
             let target = name.clone();
             let key = format!("set-{name}-{flag}");
             if st.busy.contains(&key) {
                 return spinner(p, 14.0);
             }
+            let fixed = npx && flag == "agents";
             row()
                 .key(key.clone())
                 .h(22.0)
@@ -1649,11 +1652,15 @@ fn installed_row(p: Palette, st: &State, i: &Value) -> El {
                 .label(format!("{label} for {target}"))
                 .help(match flag {
                     "claude-code" => "A link in ~/.claude/skills, for Claude Code",
+                    "agents" if fixed => "Kept in ~/.agents/skills itself (npx skills layout), so Codex and npx skills always have it",
                     "agents" => "A link in ~/.agents/skills, for Codex and npx skills",
                     _ => "Served over MCP to every agent connected to the hub",
                 })
                 .child(text(label).font(font(11.5, 600.0)).color(if on { Color::WHITE } else { p.secondary }))
                 .on_press(move |st: &mut State| {
+                    if fixed {
+                        return;
+                    }
                     act(st, &key, args(&["skills", "set", &target, &format!("--{flag}"), if on { "off" } else { "on" }]));
                 })
         };

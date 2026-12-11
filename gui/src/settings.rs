@@ -243,6 +243,59 @@ fn value_text(l: Look, v: &str) -> El {
 
 // MARK: General
 
+/// Where installed skills live: MCP Hub's store, or npx skills' folder.
+fn skills_store_row(l: Look, st: &State) -> El {
+    let p = l.p;
+    let current = s(&st.snap, &["skills", "storeKind"]).to_string();
+    let current = if current.is_empty() { "hub".to_string() } else { current };
+    let control = if st.busy.contains("skills-store") {
+        spinner(p, 16.0)
+    } else {
+        let seg = |id: &'static str, label: &'static str| {
+            let on = current == id;
+            row()
+                .key(format!("skills-store-{id}"))
+                .h(22.0)
+                .px(10.0)
+                .radius(6.0)
+                .center()
+                .fill(if on { l.card } else { Color::TRANSPARENT })
+                .role("radio")
+                .checked(on)
+                .label(label)
+                .child(text(label).font(font(11.5, if on { 620.0 } else { 520.0 })).color(if on { p.text } else { p.secondary }))
+                .on_press(move |st: &mut State| {
+                    if s(&st.snap, &["skills", "storeKind"]) == id || (id == "hub" && s(&st.snap, &["skills", "storeKind"]).is_empty()) {
+                        return;
+                    }
+                    run(st, "skills-store", args(&["skills", "store", id]), |st, tx, r| match r {
+                        Ok(v) => toast(st, tx, cli::message(&v, "Moved"), false),
+                        Err(e) => toast(st, tx, e, true),
+                    });
+                })
+        };
+        row()
+            .padding(2.0)
+            .gap(2.0)
+            .radius(8.0)
+            .fill(p.ink.alpha(if p.dark { 0.08 } else { 0.05 }))
+            .role("radiogroup")
+            .label("Keep installed skills in")
+            .child(seg("hub", "MCP Hub"))
+            .child(seg("npx", "npx skills"))
+    };
+    form_row(
+        l,
+        "Keep installed skills in",
+        Some(if current == "npx" {
+            "~/.agents/skills, as npx skills keeps them, linked from ~/.claude/skills. The npx skills CLI and MCP Hub share the same copies."
+        } else {
+            "MCP Hub's own folder, linked into ~/.agents/skills and ~/.claude/skills, so each agent can be turned on or off per skill."
+        }),
+        control,
+    )
+}
+
 fn general(l: Look, st: &State) -> El {
     let p = l.p;
     let status = &st.snap["status"];
@@ -394,6 +447,7 @@ fn general(l: Look, st: &State) -> El {
         .gap(20.0)
         .child(section(l, "Appearance", vec![presence_choice(l, st.show_in)]))
         .child(section(l, "Startup", startup))
+        .child(section(l, "Skills", vec![skills_store_row(l, st)]))
         .child(section(l, "Hub", hub))
         .child(section(
             l,
