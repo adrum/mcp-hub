@@ -30,6 +30,13 @@ type remoteConn struct {
 	headers map[string]string
 	deliver func([]byte)
 	lost    func(why string)
+	// auth gives the bearer token from the server's sign-in ("" for none);
+	// force renews it unless it's no longer used. nil when the config sets
+	// the Authorization header itself.
+	auth func(force bool, used string) (string, error)
+	// signedIn reports how the sign-in went: true on a request it allowed,
+	// false (with why) when the server wants one.
+	signedIn func(ok bool, why string)
 
 	mu       sync.Mutex
 	session  string
@@ -48,6 +55,10 @@ func (s *Server) openRemote(gen uint64, spec config.Server) error {
 		url: spec.URL, headers: spec.Headers, ctx: ctx, cancel: cancel,
 		deliver: func(b []byte) { s.onLine(gen, b) },
 		lost:    func(why string) { s.onExit(gen, why) },
+	}
+	if !hasHeader(spec.Headers, "Authorization") {
+		c.auth = s.bearer
+		c.signedIn = s.setSignedIn
 	}
 	s.mu.Lock()
 	if s.generation != gen || s.phase != phaseStarting {
@@ -81,6 +92,11 @@ func (c *remoteConn) request(ctx context.Context, method string, body []byte, ac
 	}
 	req.Header.Set("Accept", accept)
 	req.Header.Set("User-Agent", "mcp-hub")
+	if c.auth != nil {
+		if tok, _ := c.auth(false, ""); tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+	}
 	c.mu.Lock()
 	if c.session != "" {
 		req.Header.Set("Mcp-Session-Id", c.session)
@@ -111,19 +127,50 @@ func (c *remoteConn) post(line []byte) {
 			c.deliver(protocol.Encode(protocol.Error(id, protocol.InternalError, why)))
 		}
 	}
-	req, err := c.request(c.ctx, http.MethodPost, line, "application/json, text/event-stream")
-	if err != nil {
-		fail(err.Error())
-		return
+	do := func() (*http.Request, *http.Response, error) {
+		req, err := c.request(c.ctx, http.MethodPost, line, "application/json, text/event-stream")
+		if err != nil {
+			return nil, nil, err
+		}
+		res, err := remoteClient.Do(req)
+		if err != nil && !c.closed.Load() {
+			err = fmt.Errorf("can't reach %s: %v", c.url, err)
+		}
+		return req, res, err
 	}
-	res, err := remoteClient.Do(req)
+	req, res, err := do()
 	if err != nil {
 		if !c.closed.Load() {
-			fail(fmt.Sprintf("can't reach %s: %v", c.url, err))
+			fail(err.Error())
 		}
 		return
 	}
+	// A refused token is renewed once and the request sent again.
+	if res.StatusCode == http.StatusUnauthorized && c.auth != nil {
+		used := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
+		tok, aerr := c.auth(true, used)
+		if tok != "" && aerr == nil {
+			res.Body.Close()
+			if req, res, err = do(); err != nil {
+				fail(err.Error())
+				return
+			}
+		}
+		if res.StatusCode == http.StatusUnauthorized {
+			res.Body.Close()
+			why := "it needs you to sign in"
+			if aerr != nil {
+				why = aerr.Error()
+			}
+			c.signedIn(false, why)
+			fail(fmt.Sprintf("%s needs a sign-in (%s): run `mcp-hub servers login` for it, or use Sign In in MCP Hub", c.url, why))
+			return
+		}
+	}
 	defer res.Body.Close()
+	if res.StatusCode < 300 && c.signedIn != nil && req.Header.Get("Authorization") != "" {
+		c.signedIn(true, "")
+	}
 	if sid := res.Header.Get("Mcp-Session-Id"); sid != "" {
 		c.mu.Lock()
 		c.session = sid
@@ -135,7 +182,7 @@ func (c *remoteConn) post(line []byte) {
 		c.lost("the remote session expired")
 		return
 	case res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden:
-		fail(fmt.Sprintf("%s refused the hub (HTTP %d): it may need a login (OAuth), which the hub can't do yet, or an API key header", c.url, res.StatusCode))
+		fail(fmt.Sprintf("%s refused the hub (HTTP %d): check the API key header it needs", c.url, res.StatusCode))
 		return
 	case res.StatusCode == http.StatusAccepted:
 		return
@@ -245,4 +292,13 @@ func (c *remoteConn) Close() error {
 		}
 	}
 	return nil
+}
+
+func hasHeader(h map[string]string, name string) bool {
+	for k := range h {
+		if strings.EqualFold(k, name) {
+			return true
+		}
+	}
+	return false
 }

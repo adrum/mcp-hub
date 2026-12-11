@@ -109,10 +109,13 @@ type ServerState struct {
 	Restarts  int    `json:"restarts"`
 	LastError string `json:"lastError,omitempty"`
 	// Tools is nil until the hub has learned the server's tools.
-	Tools           *int `json:"tools"`
-	Skills          *int `json:"skills,omitempty"`
-	Cached          bool `json:"cached"`
-	IdleTimeoutSecs int  `json:"idleTimeoutSecs"`
+	Tools *int `json:"tools"`
+	// Auth, for a remote server that uses OAuth: signed-in or
+	// needs-sign-in.
+	Auth            string `json:"auth,omitempty"`
+	Skills          *int   `json:"skills,omitempty"`
+	Cached          bool   `json:"cached"`
+	IdleTimeoutSecs int    `json:"idleTimeoutSecs"`
 	// Builtin: supplied by the app embedding the hub, not the config file.
 	Builtin bool `json:"builtin,omitempty"`
 	// Unprefixed: its tools keep their own names.

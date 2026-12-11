@@ -23,6 +23,7 @@ import (
 
 	"github.com/adrum/mcp-hub/config"
 	"github.com/adrum/mcp-hub/internal/proc"
+	"github.com/adrum/mcp-hub/oauth"
 	"github.com/adrum/mcp-hub/protocol"
 	"github.com/adrum/mcp-hub/skills"
 )
@@ -56,6 +57,9 @@ type Options struct {
 	// file, so they can't be edited or removed there; a configured server
 	// with the same name is skipped.
 	Builtin []config.Server
+	// Tokens keeps remote servers' OAuth sign-ins (default: the Keychain on
+	// macOS, else files under the layout's data folder).
+	Tokens oauth.Store
 	// TakeOver: when a hub already answers on the socket, replace it rather
 	// than give up. The LaunchAgent's hub does this, so a hub a shim started
 	// while it was being installed hands over (it sees its socket replaced

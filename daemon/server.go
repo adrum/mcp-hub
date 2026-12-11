@@ -128,6 +128,9 @@ type Server struct {
 	modern      atomic.Bool
 	probeKilled bool
 	listenID    int64
+	// auth is the sign-in state of a remote server that needs OAuth.
+	auth   string
+	authMu sync.Mutex
 
 	writeMu  sync.Mutex
 	writer   io.WriteCloser
@@ -1197,6 +1200,10 @@ func (s *Server) failStart(gen uint64, why string) {
 	}
 	cmd, pid, list := s.takeChild()
 	delay, restart := s.recordCrash(why)
+	if s.auth == AuthNeeded {
+		// Retrying won't help until someone signs in.
+		s.phase, restart = phaseFailed, false
+	}
 	s.notify()
 	s.mu.Unlock()
 	s.dropWriter(gen)
@@ -1287,7 +1294,7 @@ func (s *Server) snapshot() protocol.ServerState {
 		Name: s.Name, Command: config.CommandLine(s.spec), Enabled: s.spec.Enabled, Mode: s.spec.Mode,
 		PID: s.pid, Remote: s.spec.URL != "", Sessions: len(s.users), LastCall: s.lastCall, Restarts: s.restarts,
 		LastError: s.lastError, Cached: s.info != nil, IdleTimeoutSecs: s.spec.IdleTimeoutSecs,
-		Builtin: s.spec.Builtin, Unprefixed: s.spec.Unprefixed,
+		Builtin: s.spec.Builtin, Unprefixed: s.spec.Unprefixed, Auth: s.auth,
 	}
 	switch {
 	case !s.spec.Enabled:

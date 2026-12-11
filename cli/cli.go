@@ -25,6 +25,7 @@ import (
 	"github.com/adrum/mcp-hub/client"
 	"github.com/adrum/mcp-hub/config"
 	"github.com/adrum/mcp-hub/daemon"
+	"github.com/adrum/mcp-hub/oauth"
 	"github.com/adrum/mcp-hub/protocol"
 	"github.com/adrum/mcp-hub/skills"
 )
@@ -54,6 +55,9 @@ type Options struct {
 	// linked from ~/.agents/skills and ~/.claude/skills). The config's
 	// skills.store "npx" keeps them in ~/.agents/skills instead.
 	SkillsHome func() skills.Home
+	// Tokens keeps remote servers' OAuth sign-ins (default: the Keychain on
+	// macOS, else files under the layout's data folder).
+	Tokens oauth.Store
 }
 
 func (o *Options) defaults() {
@@ -276,6 +280,7 @@ func (a *app) daemonOptions(idle, prime time.Duration) daemon.Options {
 	}
 	home := a.baseSkillsHome()
 	o.SkillsHome = &home
+	o.Tokens = a.Tokens
 	if a.LaunchAgentLabel != "" {
 		o.LaunchAgent = a.launchAgentState
 	}

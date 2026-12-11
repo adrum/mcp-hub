@@ -54,7 +54,7 @@ func (a *app) agentReport(ag agents.Agent) (protocol.AgentServers, error) {
 			s.Why = "the hub connects to remote servers over Streamable HTTP, not " + s.Transport
 		case s.Transport == "http":
 			s.Shareable = true
-			s.Caution = "If it needs a login (OAuth), it won't work through the hub yet; API keys in headers do."
+			s.Caution = "If it needs a sign-in (OAuth), sign the hub in to it once after moving: Sign In in MCP Hub, or `mcp-hub servers login`."
 		case blocked:
 			s.Why = why
 		default:
