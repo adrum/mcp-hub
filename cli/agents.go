@@ -29,8 +29,8 @@ func (a *app) importCmd() *cobra.Command {
 		Short: "Copy Claude Code's user-scope stdio servers into the hub",
 		Long: "Copy the user-scope stdio servers from ~/.claude.json (or --from) into the hub's\n" +
 			"config. The agent's config is never changed: the commands that switch it over to the\n" +
-			"hub are printed for you to run. Servers that can't be shared yet (porthole, glab) are\n" +
-			"left out unless --include names them.",
+			"hub are printed for you to run. Servers that keep state for each session (porthole)\n" +
+			"come in per session, and ones that work on the session's folder (glab) per project.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var plan *protocol.ImportPlan
@@ -50,7 +50,8 @@ func (a *app) importCmd() *cobra.Command {
 	cmd.Flags().BoolVarP(&req.DryRun, "dry-run", "n", false, "only show what would be imported")
 	cmd.Flags().BoolVar(&req.Force, "force", false, "replace servers registered with a different command")
 	cmd.Flags().StringVar(&req.From, "from", "", "the agent config to read (default ~/.claude.json)")
-	cmd.Flags().StringArrayVar(&req.Include, "include", nil, "import a server that's normally left out (repeatable)")
+	cmd.Flags().StringArrayVar(&req.Include, "include", nil, "(nothing is left out any more; kept for compatibility)")
+	cmd.Flags().MarkHidden("include")
 	return cmd
 }
 

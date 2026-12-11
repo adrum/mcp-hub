@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -285,7 +286,7 @@ func commandWords(line string, args []string) ([]string, error) {
 
 func (a *app) serverAddCmd() *cobra.Command {
 	var env, headers []string
-	var cwd, line, url string
+	var cwd, line, url, mode string
 	var idle int
 	var disabled bool
 	cmd := &cobra.Command{
@@ -304,7 +305,13 @@ func (a *app) serverAddCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			s := protocol.ServerConfig{Name: args[0], Env: e, Args: []string{}, Cwd: cwd, Enabled: !disabled, Mode: config.ModeShared, IdleTimeoutSecs: idle}
+			if mode == "" {
+				mode = config.ModeShared
+			}
+			if !slices.Contains(config.Modes, mode) {
+				return fmt.Errorf("the mode is shared, per-session or per-project, not %q", mode)
+			}
+			s := protocol.ServerConfig{Name: args[0], Env: e, Args: []string{}, Cwd: cwd, Enabled: !disabled, Mode: mode, IdleTimeoutSecs: idle}
 			if url != "" {
 				if line != "" || len(args) > 1 {
 					return errors.New("give a command or --url, not both")
@@ -329,13 +336,14 @@ func (a *app) serverAddCmd() *cobra.Command {
 	cmd.Flags().StringVar(&cwd, "cwd", "", "the folder a local server runs in (default: your home folder)")
 	cmd.Flags().StringVar(&line, "command-line", "", "the command as one string, split like a shell would")
 	cmd.Flags().IntVar(&idle, "idle-timeout", 0, "seconds idle before it's stopped (default 600)")
+	cmd.Flags().StringVar(&mode, "mode", "", "shared (default: one process for every session), per-session or per-project (one per working folder)")
 	cmd.Flags().BoolVar(&disabled, "disabled", false, "add it turned off")
 	return cmd
 }
 
 func (a *app) serverSetCmd() *cobra.Command {
 	var env, unset, headers, unsetHeaders []string
-	var cwd, line, url string
+	var cwd, line, url, mode string
 	var idle int
 	cmd := &cobra.Command{
 		Use:   "set NAME [flags] [-- COMMAND [ARGS...]]",
@@ -367,6 +375,9 @@ func (a *app) serverSetCmd() *cobra.Command {
 			if cmd.Flags().Changed("idle-timeout") {
 				p.IdleTimeoutSecs = &idle
 			}
+			if cmd.Flags().Changed("mode") {
+				p.Mode = &mode
+			}
 			name := args[0]
 			return a.edit(protocol.MethodServerUpdate, map[string]any{"name": name, "patch": p}, func(path string) (string, error) { return config.UpdateServer(path, name, p) })
 		},
@@ -379,6 +390,7 @@ func (a *app) serverSetCmd() *cobra.Command {
 	cmd.Flags().StringVar(&cwd, "cwd", "", "the folder it runs in (\"\" for your home folder)")
 	cmd.Flags().StringVar(&line, "command-line", "", "the new command as one string")
 	cmd.Flags().IntVar(&idle, "idle-timeout", 0, "seconds idle before it's stopped")
+	cmd.Flags().StringVar(&mode, "mode", "", "shared, per-session or per-project")
 	return cmd
 }
 

@@ -34,6 +34,16 @@ const (
 	probeTimeout    = 5 * time.Second
 )
 
+// clientCapabilities is what the hub declares to this server: an instance
+// also has roots (its folder).
+func (s *Server) clientCapabilities() map[string]any {
+	c := hubClientCapabilities()
+	if s.root != "" {
+		c["roots"] = map[string]any{}
+	}
+	return c
+}
+
 // hubClientCapabilities is what the hub declares to servers, either era.
 func hubClientCapabilities() map[string]any {
 	return map[string]any{
@@ -232,6 +242,10 @@ func (s *Server) fulfill(sess *Session, p *pending, r map[string]any) {
 		req, _ := raw.(map[string]any)
 		method, _ := req["method"].(string)
 		params, _ := req["params"].(map[string]any)
+		if method == "roots/list" && s.root != "" {
+			answers[key] = s.rootsResult()
+			continue
+		}
 		res, err := sess.ask(method, params)
 		if err != nil {
 			sess.send(protocol.Error(p.origID, protocol.InternalError,

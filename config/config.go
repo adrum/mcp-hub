@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,16 +28,19 @@ import (
 // over MCP; the rest reach agents only through their skills folders.
 //
 // "skills" may also be a bare list of folders (the older form). Only mode
-// "shared" (one process for every session) runs in this version; entries
-// with another mode are kept and reported as skipped.
+// "mode" is "shared" (one process for every session), "per-session" (one
+// for each agent session) or "per-project" (one for each working folder,
+// shared by the sessions in it).
 
 const (
 	DefaultIdleSecs = 600
 	ModeShared      = "shared"
+	ModePerSession  = "per-session"
+	ModePerProject  = "per-project"
 )
 
-// FutureModes are modes the format reserves for later versions.
-var FutureModes = []string{"per-session", "per-project"}
+// Modes are the modes a server can run in.
+var Modes = []string{ModeShared, ModePerSession, ModePerProject}
 
 // Server is one server entry. (The wire form is protocol.ServerConfig.)
 type Server = protocol.ServerConfig
@@ -403,14 +407,8 @@ func Parse(text []byte) (*Config, error) {
 			continue
 		}
 		seen[s.Name] = true
-		if s.Mode != ModeShared {
-			reason := fmt.Sprintf("unknown mode %q; only \"shared\" runs in this version", s.Mode)
-			for _, m := range FutureModes {
-				if m == s.Mode {
-					reason = fmt.Sprintf("mode %q is not supported yet; only \"shared\" runs in this version", s.Mode)
-				}
-			}
-			c.Skipped = append(c.Skipped, protocol.Skipped{Name: s.Name, Reason: reason})
+		if !slices.Contains(Modes, s.Mode) {
+			c.Skipped = append(c.Skipped, protocol.Skipped{Name: s.Name, Reason: fmt.Sprintf("unknown mode %q (shared, per-session or per-project)", s.Mode)})
 			continue
 		}
 		c.Servers = append(c.Servers, s)

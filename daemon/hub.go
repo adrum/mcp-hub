@@ -408,6 +408,7 @@ func (h *Hub) applyConfig(cfg *config.Config) {
 	for _, s := range removed {
 		logf("[%s] removed from the config", s.Name)
 		s.stop("removed from the config", false)
+		s.stopInstances("removed from the config")
 	}
 	for _, c := range changed {
 		c.s.setSpec(c.spec)
@@ -542,7 +543,7 @@ func (h *Hub) waitCatalog(timeout time.Duration) {
 
 // cancel: a session cancelled one of its calls.
 func (h *Hub) cancel(session int64, requestID, reason any) {
-	for _, s := range h.serverList() {
+	for _, s := range h.allServers() {
 		if s.cancel(session, requestID, reason) {
 			return
 		}
@@ -556,14 +557,14 @@ func (h *Hub) tick() {
 	if h.ticks.Add(1)%skillScanTicks == 0 && h.rescanSkills() {
 		h.rebuildCatalog()
 	}
-	for _, s := range h.serverList() {
+	for _, s := range h.allServers() {
 		s.idleCheck()
 	}
 }
 
 func (h *Hub) shutdown() {
 	var wg sync.WaitGroup
-	for _, s := range h.serverList() {
+	for _, s := range h.allServers() {
 		wg.Add(1)
 		go func() { defer wg.Done(); s.stop("the hub is exiting", true) }()
 	}
@@ -600,7 +601,7 @@ func (h *Hub) serveConn(c *protocol.Conn) {
 }
 
 func (h *Hub) serveSession(c *protocol.Conn, ctx map[string]any) {
-	s := &Session{ID: h.nextSession.Add(1), ConnectedAt: nowSecs(), out: c, context: ctx, upstream: map[string]upstream{}, listens: map[string]listenFilter{}}
+	s := &Session{ID: h.nextSession.Add(1), Token: newSessionToken(), ConnectedAt: nowSecs(), out: c, context: ctx, upstream: map[string]upstream{}, listens: map[string]listenFilter{}}
 	h.mu.Lock()
 	h.sessionMap[s.ID] = s
 	h.lastActive = time.Now()
@@ -631,8 +632,11 @@ func (h *Hub) serveSession(c *protocol.Conn, ctx map[string]any) {
 	delete(h.sessionMap, s.ID)
 	h.lastActive = time.Now()
 	h.mu.Unlock()
-	for _, srv := range h.serverList() {
+	for _, srv := range h.allServers() {
 		srv.forgetSession(s.ID)
+	}
+	for _, srv := range h.serverList() {
+		srv.dropSessionInstance(s.ID)
 	}
 	h.dropSubscriptions(s.ID)
 	h.dropTasks(s.ID)
@@ -700,13 +704,33 @@ func (h *Hub) serversReport() protocol.ServersReport {
 	var pids []int
 	for i, s := range list {
 		states[i] = s.snapshot()
+		states[i].Instances = s.instanceStates()
 		if states[i].PID > 0 {
 			pids = append(pids, states[i].PID)
+		}
+		for _, in := range states[i].Instances {
+			if in.PID > 0 {
+				pids = append(pids, in.PID)
+			}
 		}
 	}
 	rss := proc.GroupRSSKiB(pids)
 	for i := range states {
 		states[i].MemoryKiB = rss[states[i].PID]
+		running := 0
+		for j := range states[i].Instances {
+			in := &states[i].Instances[j]
+			in.MemoryKiB = rss[in.PID]
+			states[i].MemoryKiB += in.MemoryKiB
+			states[i].Sessions += in.Sessions
+			if in.State == "running" {
+				running++
+			}
+		}
+		// A server with running instances is running.
+		if running > 0 && states[i].State != "disabled" {
+			states[i].State = "running"
+		}
 	}
 	cfg := h.config()
 	// Keep the config file's order.

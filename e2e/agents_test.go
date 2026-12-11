@@ -2,7 +2,6 @@ package e2e
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -38,11 +37,13 @@ func TestAgentServersAreManagedAndMovedToTheHub(t *testing.T) {
 	os.WriteFile(filepath.Join(e.userHome(), ".claude.json"), b, 0o644)
 
 	got := agentServers(e, "claude-code")
-	if got["tools"]["shareable"] != true || got["porthole"]["shareable"] != false || got["docs"]["shareable"] != true || got["docs"]["transport"] != "http" {
+	if got["tools"]["shareable"] != true || got["tools"]["mode"] != nil || got["docs"]["shareable"] != true || got["docs"]["transport"] != "http" {
 		t.Fatal(got)
 	}
-	for name, why := range map[string]string{"boost": "artisan", "repl": "ChatGPT", "herd": "Herd"} {
-		if got[name]["shareable"] != false || !strings.Contains(fmt.Sprint(got[name]["why"]), why) {
+	// Servers that can't serve every session from one process move with
+	// the mode they need.
+	for name, mode := range map[string]string{"porthole": "per-session", "boost": "per-project", "repl": "per-session", "herd": "per-session"} {
+		if got[name]["shareable"] != true || got[name]["mode"] != mode || got[name]["caution"] == nil {
 			t.Fatal(name, got[name])
 		}
 	}
@@ -68,7 +69,7 @@ func TestAgentServersAreManagedAndMovedToTheHub(t *testing.T) {
 
 	// Move everything shareable from Claude Code to the hub.
 	r := e.cli("agents", "servers", "move", "claude-code", "--all")
-	if r["exitError"] != nil || len(r["results"].([]any)) != 2 {
+	if r["exitError"] != nil || len(r["results"].([]any)) != 6 {
 		t.Fatal(r)
 	}
 	var hubNames []string
@@ -76,14 +77,20 @@ func TestAgentServersAreManagedAndMovedToTheHub(t *testing.T) {
 		hubNames = append(hubNames, dig(sv, "name").(string))
 	}
 	slices.Sort(hubNames)
-	if !slices.Equal(hubNames, []string{"docs", "tools"}) {
+	if !slices.Equal(hubNames, []string{"boost", "docs", "herd", "porthole", "repl", "tools"}) {
 		t.Fatal(hubNames)
+	}
+	if st := e.serverState("porthole"); st["mode"] != "per-session" {
+		t.Fatalf("porthole's mode: %v", st)
+	}
+	if st := e.serverState("boost"); st["mode"] != "per-project" {
+		t.Fatalf("boost's mode: %v", st)
 	}
 	after := agentServers(e, "claude-code")
 	if _, ok := after["tools"]; ok {
 		t.Fatal("tools still in Claude Code")
 	}
-	if after["mcp-hub"]["isHub"] != true || after["porthole"] == nil || after["docs"] != nil {
+	if after["mcp-hub"]["isHub"] != true || after["porthole"] != nil || after["docs"] != nil {
 		t.Fatal(after)
 	}
 	if rep := e.cli("agents", "servers", "claude-code"); dig(rep, "agents", 0, "hubAdded") != true {
@@ -97,10 +104,6 @@ func TestAgentServersAreManagedAndMovedToTheHub(t *testing.T) {
 	backups, _ := os.ReadDir(filepath.Join(e.home(), "Data", "backups"))
 	if len(backups) == 0 {
 		t.Fatal("no backups")
-	}
-	// Porthole can't be moved yet.
-	if r := e.cli("agents", "servers", "move", "claude-code", "porthole"); !strings.Contains(r["error"].(string), "per-session") {
-		t.Fatal(r)
 	}
 	// The agents report sees the hub in Claude Code, not Codex.
 	agentsRep := e.cli("agents")

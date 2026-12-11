@@ -88,6 +88,19 @@ type ServerPatch struct {
 	Cwd             *string            `json:"cwd,omitempty"`
 	Enabled         *bool              `json:"enabled,omitempty"`
 	IdleTimeoutSecs *int               `json:"idleTimeoutSecs,omitempty"`
+	Mode            *string            `json:"mode,omitempty"`
+}
+
+// InstanceState is one process of a per-session or per-project server.
+type InstanceState struct {
+	// Key is "session N" or the project folder.
+	Key       string `json:"key"`
+	State     string `json:"state"`
+	PID       int    `json:"pid,omitempty"`
+	MemoryKiB int64  `json:"memoryKiB,omitempty"`
+	Sessions  int    `json:"sessions"`
+	LastCall  int64  `json:"lastCall,omitempty"`
+	LastError string `json:"lastError,omitempty"`
 }
 
 // ServerState is one registered server, live.
@@ -112,10 +125,12 @@ type ServerState struct {
 	Tools *int `json:"tools"`
 	// Auth, for a remote server that uses OAuth: signed-in or
 	// needs-sign-in.
-	Auth            string `json:"auth,omitempty"`
-	Skills          *int   `json:"skills,omitempty"`
-	Cached          bool   `json:"cached"`
-	IdleTimeoutSecs int    `json:"idleTimeoutSecs"`
+	Auth string `json:"auth,omitempty"`
+	// Instances of a per-session or per-project server.
+	Instances       []InstanceState `json:"instances,omitempty"`
+	Skills          *int            `json:"skills,omitempty"`
+	Cached          bool            `json:"cached"`
+	IdleTimeoutSecs int             `json:"idleTimeoutSecs"`
 	// Builtin: supplied by the app embedding the hub, not the config file.
 	Builtin bool `json:"builtin,omitempty"`
 	// Unprefixed: its tools keep their own names.
@@ -199,6 +214,7 @@ type ImportRequest struct {
 	From    string   `json:"from,omitempty"`
 	DryRun  bool     `json:"dryRun,omitempty"`
 	Force   bool     `json:"force,omitempty"`
+	// Include is ignored: no server is left out any more.
 	Include []string `json:"include,omitempty"`
 }
 
@@ -403,6 +419,9 @@ type AgentServer struct {
 	// Caution is worth knowing before moving it (a remote server that
 	// needs an OAuth login won't work through the hub yet).
 	Caution string `json:"caution,omitempty"`
+	// Mode is how the hub would run it: per-session or per-project for a
+	// server that can't serve every session from one process.
+	Mode string `json:"mode,omitempty"`
 }
 
 // AgentServers is one agent's MCP servers.

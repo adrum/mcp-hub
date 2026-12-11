@@ -355,7 +355,7 @@ func TestDaemonExitStopsServers(t *testing.T) {
 }
 
 // import reads an agent config and writes the hub's config, never the
-// agent's; servers that can't be shared yet are left out.
+// agent's; a server that can't serve every session comes in per session.
 func TestImportWritesTheConfigAndLeavesTheAgentAlone(t *testing.T) {
 	e := newEnv(t)
 	claude := filepath.Join(e.root, "claude.json")
@@ -373,13 +373,10 @@ func TestImportWritesTheConfigAndLeavesTheAgentAlone(t *testing.T) {
 		return string(out)
 	}
 	dry := run("--dry-run")
-	for _, want := range []string{"Would import", "+ blender", "- remote (http)", "porthole: it keeps per-session state", "claude mcp remove --scope user blender"} {
+	for _, want := range []string{"Would import", "+ blender", "+ porthole", "- remote (http)", "claude mcp remove --scope user blender"} {
 		if !strings.Contains(dry, want) {
 			t.Fatalf("%q not in\n%s", want, dry)
 		}
-	}
-	if strings.Contains(dry, "remove --scope user porthole") {
-		t.Fatal(dry)
 	}
 	if _, err := os.Stat(e.configFile()); err == nil {
 		t.Fatal("dry run wrote the config")
@@ -389,7 +386,7 @@ func TestImportWritesTheConfigAndLeavesTheAgentAlone(t *testing.T) {
 	}
 	rep := e.cli("servers")
 	servers := rep["servers"].([]any)
-	if len(servers) != 1 || dig(servers[0], "command") != "uv run --directory /x blender-mcp" {
+	if len(servers) != 2 || dig(servers[0], "command") != "uv run --directory /x blender-mcp" || e.serverState("porthole")["mode"] != "per-session" {
 		t.Fatal(rep)
 	}
 	if b, _ := os.ReadFile(claude); string(b) != string(original) {
@@ -398,12 +395,8 @@ func TestImportWritesTheConfigAndLeavesTheAgentAlone(t *testing.T) {
 	if fi, _ := os.Stat(e.configFile()); fi.Mode().Perm() != 0o600 {
 		t.Fatalf("mode %o", fi.Mode().Perm())
 	}
-	if again := run(); !strings.Contains(again, "= blender") {
+	if again := run(); !strings.Contains(again, "= blender") || !strings.Contains(again, "= porthole") {
 		t.Fatal(again)
-	}
-	// --include brings a left-out server in.
-	if inc := run("--include", "porthole"); !strings.Contains(inc, "+ porthole") {
-		t.Fatal(inc)
 	}
 }
 

@@ -197,6 +197,9 @@ func loadCache(dir, name string) *Entry {
 }
 
 func loadValidCache(dir, name, fp string) *Entry {
+	if dir == "" {
+		return nil
+	}
 	if e := loadCache(dir, name); e != nil && e.Fingerprint == fp {
 		return e
 	}
@@ -204,6 +207,9 @@ func loadValidCache(dir, name, fp string) *Entry {
 }
 
 func saveCache(dir, name string, e *Entry) error {
+	if dir == "" {
+		return nil // an instance: its configured server keeps the cache
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("can't create %s: %w", dir, err)
 	}

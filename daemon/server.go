@@ -131,6 +131,15 @@ type Server struct {
 	// auth is the sign-in state of a remote server that needs OAuth.
 	auth   string
 	authMu sync.Mutex
+	// An instance (see instances.go) has its configured server as parent,
+	// its key, folder and (per session) session; a configured server has
+	// its instances.
+	parent    *Server
+	key       string
+	root      string
+	session   int64
+	instMu    sync.Mutex
+	instances map[string]*Server
 
 	writeMu  sync.Mutex
 	writer   io.WriteCloser
@@ -215,6 +224,7 @@ func (s *Server) setSpec(spec config.Server) {
 	if sameSpec(old, spec) {
 		return
 	}
+	s.stopInstances("its config entry changed")
 	if !config.SameLaunch(old, spec) || !spec.Enabled {
 		why := "its config entry changed"
 		if !spec.Enabled {
@@ -351,7 +361,7 @@ func (s *Server) start(gen uint64) error {
 			// elicitation go to the session whose call is running. MCP Apps
 			// is declared so servers offer their UI; clients that don't
 			// render it are shielded by the hub (see apps.go).
-			"capabilities": hubClientCapabilities(),
+			"capabilities": s.clientCapabilities(),
 			"clientInfo":   s.clientInfo(),
 		}, startTimeout)
 		if rerr != nil {
@@ -369,6 +379,9 @@ func (s *Server) start(gen uint64) error {
 	skills := s.listSkills(gen, caps)
 	entry := newEntry(fingerprint(spec, l.cwd, l.pathEnv), init, tools, skills)
 	s.listExtras(gen, entry)
+	if s.parent != nil {
+		s.parent.adoptTools(entry)
+	}
 	if err := saveCache(s.cacheDir, s.Name, entry); err != nil {
 		logf("[%s] %v", s.Name, err)
 	}
@@ -389,6 +402,11 @@ func (s *Server) start(gen uint64) error {
 		logf("[%s] ready with %d tools", s.Name, len(entry.Tools))
 	}
 	s.hub.rebuildCatalog()
+	if s.parent == nil && s.mode() != config.ModeShared {
+		// It only had to say what its tools are; sessions get their own.
+		go s.stop("it runs one per "+map[string]string{config.ModePerSession: "session", config.ModePerProject: "project"}[s.mode()]+"; it only listed its tools", false)
+		return nil
+	}
 	if s.modern.Load() {
 		s.listen(gen)
 	} else {
@@ -720,6 +738,9 @@ func (s *Server) forward(session *Session, origID any, method string, params map
 			m["progressToken"] = token
 			p["_meta"] = m
 		}
+		if s.parent == nil {
+			p = withSessionMeta(p, session)
+		}
 		s.pending[id] = &pending{call: true, method: method, params: p, session: session.ID, origID: origID, token: token}
 		if s.modern.Load() {
 			p = s.stampFor(p, session.tasksExt.Load())
@@ -979,6 +1000,10 @@ func (s *Server) onMessage(gen uint64, msg map[string]any) {
 	case protocol.KindRequest:
 		if method == "ping" {
 			s.answer(gen, protocol.Result(id, map[string]any{}))
+			return
+		}
+		if method == "roots/list" && s.root != "" {
+			s.answer(gen, protocol.Result(id, s.rootsResult()))
 			return
 		}
 		// Sampling, roots, elicitation: they belong to whichever session's
@@ -1274,7 +1299,13 @@ func (s *Server) stop(reason string, wait bool) {
 func (s *Server) idleCheck() {
 	s.mu.Lock()
 	idle := time.Duration(s.spec.IdleTimeoutSecs) * time.Second
-	due := s.phase == phaseRunning && len(s.pending) == 0 && time.Since(s.lastUsed) >= idle
+	busy := false
+	for _, p := range s.pending {
+		if !p.listen {
+			busy = true
+		}
+	}
+	due := s.phase == phaseRunning && !busy && time.Since(s.lastUsed) >= idle
 	s.mu.Unlock()
 	if due {
 		s.stop(fmt.Sprintf("idle for %d s", int(idle.Seconds())), false)

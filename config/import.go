@@ -10,12 +10,11 @@ import (
 	"github.com/adrum/mcp-hub/protocol"
 )
 
-// NotShareable are servers that misbehave when one process serves every
-// session, so import leaves them in the agent until per-session and
-// per-project modes exist. ImportRequest.Include brings one in anyway.
-var NotShareable = map[string]string{
-	"porthole": "it keeps per-session state; it stays in your agent until per-session mode exists",
-	"glab":     "it depends on each session's working folder; it stays in your agent until per-project mode exists",
+// ModeFor names servers that misbehave when one process serves every
+// session, and the mode they run in instead.
+var ModeFor = map[string]string{
+	"porthole": ModePerSession, // keeps state for each session (the app it drives)
+	"glab":     ModePerProject, // works on each session's repository
 }
 
 // IsHub reports whether an agent's server entry is mcp-hub itself.
@@ -124,10 +123,6 @@ func planImport(agent any, existing []any, o ImportOptions) (*protocol.ImportPla
 		names = append(names, n)
 	}
 	sort.Strings(names)
-	include := map[string]bool{}
-	for _, n := range o.Include {
-		include[n] = true
-	}
 	var switched []string
 	for _, name := range names {
 		cfg, _ := servers[name].(map[string]any)
@@ -153,15 +148,15 @@ func planImport(agent any, existing []any, o ImportOptions) (*protocol.ImportPla
 			skip("this is mcp-hub itself")
 			continue
 		}
-		if why, ok := NotShareable[name]; ok && !include[name] {
-			skip(why)
-			continue
-		}
 		if !ValidName(name) {
 			skip("the name has characters the hub doesn't allow")
 			continue
 		}
-		entry := map[string]any{"name": name, "command": command, "args": cfg["args"], "env": cfg["env"], "enabled": true, "mode": ModeShared}
+		mode := ModeShared
+		if m, ok := ModeFor[name]; ok {
+			mode = m
+		}
+		entry := map[string]any{"name": name, "command": command, "args": cfg["args"], "env": cfg["env"], "enabled": true, "mode": mode}
 		if cwd, ok := cfg["cwd"].(string); ok {
 			entry["cwd"] = cwd
 		}

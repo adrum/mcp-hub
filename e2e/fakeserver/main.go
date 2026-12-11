@@ -694,6 +694,9 @@ func (f *fake) call(id any, params map[string]any) {
 		u, _ := args["uri"].(string)
 		f.notify("notifications/resources/updated", map[string]any{"uri": u}, "", u)
 		f.reply(id, "ok")
+	case "meta":
+		b, _ := json.Marshal(params["_meta"])
+		f.reply(id, string(b))
 	case "whoami":
 		f.reply(id, strconv.Itoa(os.Getpid()))
 	case "ask_roots":

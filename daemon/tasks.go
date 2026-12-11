@@ -94,7 +94,7 @@ func (h *Hub) taskRequest(s *Session, id any, method string, params map[string]a
 		s.send(protocol.Error(id, protocol.InvalidParams, o.server+" isn't in mcp-hub any more"))
 		return
 	}
-	if err := srv.forward(s, id, method, copyParams(params)); err != nil {
+	if err := srv.forSession(s).forward(s, id, method, copyParams(params)); err != nil {
 		s.send(protocol.Error(id, protocol.InternalError, err.Error()))
 	}
 }
@@ -119,7 +119,7 @@ func (h *Hub) listTasks(s *Session, id any) {
 			h.forgetTask(tid)
 			continue
 		}
-		r, err := srv.requestFor(s.ID, "tasks/get", map[string]any{"taskId": tid})
+		r, err := srv.forSession(s).requestFor(s.ID, "tasks/get", map[string]any{"taskId": tid})
 		if err != nil {
 			if err.Code == protocol.InvalidParams {
 				h.forgetTask(tid)

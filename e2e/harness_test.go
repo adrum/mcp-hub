@@ -274,8 +274,14 @@ type shim struct {
 
 func (e *env) shim() *shim {
 	e.t.Helper()
+	return e.shimIn(e.root)
+}
+
+// shimIn is a session whose agent runs in dir.
+func (e *env) shimIn(dir string) *shim {
+	e.t.Helper()
 	cmd := exec.Command(hubBin)
-	cmd.Dir = e.root
+	cmd.Dir = dir
 	// If a shim ever has to start a hub of its own (it shouldn't here), that
 	// hub leaves soon instead of lingering.
 	cmd.Env = append(e.environ(), "MCP_HUB_IDLE_EXIT=5")

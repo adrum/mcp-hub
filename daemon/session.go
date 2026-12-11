@@ -35,7 +35,9 @@ type upstream struct {
 
 // Session is one connected agent.
 type Session struct {
-	ID          int64
+	ID int64
+	// Token identifies the session to servers (io.mcp-hub/session).
+	Token       string
 	ConnectedAt int64
 	out         *protocol.Conn
 
@@ -364,7 +366,7 @@ func (h *Hub) callTool(s *Session, id any, params map[string]any) {
 		s.send(protocol.ToolError(id, route.server+" was removed from mcp-hub"))
 		return
 	}
-	if err := server.call(s, id, route.tool, params); err != nil {
+	if err := server.forSession(s).call(s, id, route.tool, params); err != nil {
 		s.send(protocol.ToolError(id, err.Error()))
 	}
 }

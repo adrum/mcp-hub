@@ -46,7 +46,6 @@ func (a *app) agentReport(ag agents.Agent) (protocol.AgentServers, error) {
 			s.InHub = true
 			s.SameAsHub = (s.Transport == "stdio" || s.Transport == "http") && config.SameLaunch(hs, asConfig(s))
 		}
-		why, blocked := config.NotShareable[s.Name]
 		switch {
 		case s.IsHub:
 			s.Why = "this is MCP Hub"
@@ -55,11 +54,18 @@ func (a *app) agentReport(ag agents.Agent) (protocol.AgentServers, error) {
 		case s.Transport == "http":
 			s.Shareable = true
 			s.Caution = "If it needs a sign-in (OAuth), sign the hub in to it once after moving: Sign In in MCP Hub, or `mcp-hub servers login`."
-		case blocked:
-			s.Why = why
 		default:
-			s.Why = unshareable(s)
+			s.Why, s.Mode = unshareable(s)
 			s.Shareable = s.Why == ""
+			if m, ok := config.ModeFor[s.Name]; ok && s.Shareable {
+				s.Mode = m
+			}
+			switch s.Mode {
+			case config.ModePerSession:
+				s.Caution = "The hub runs one for each session, since it keeps state for whoever uses it."
+			case config.ModePerProject:
+				s.Caution = "The hub runs one for each project folder, since it works on the folder a session runs in."
+			}
 		}
 		rep.Servers = append(rep.Servers, s)
 	}
@@ -73,17 +79,19 @@ var interpreters = map[string]bool{
 }
 
 // unshareable says why one process can't serve every session, or "".
-func unshareable(s protocol.AgentServer) string {
+// unshareable says why a server can't move to the hub at all, or the mode
+// it needs there: per-session for one an app bundles (it may keep state
+// for each session), per-project for one that runs relative to the
+// session's folder.
+func unshareable(s protocol.AgentServer) (why, mode string) {
 	home := config.Home()
 	switch {
 	case strings.HasPrefix(s.Command, filepath.Join(home, ".codex", "plugins")+"/"):
-		return "it comes with a Codex plugin, which manages it"
+		return "it comes with a Codex plugin, which manages it", ""
 	case strings.Contains(s.Command, ".app/") && !strings.Contains(s.Command, "MCP Hub.app/"):
-		app := s.Command[:strings.Index(s.Command, ".app/")]
-		app = app[strings.LastIndex(app, "/")+1:]
-		return fmt.Sprintf("it comes with %s, which manages it and may keep state for each session; it stays until per-session mode exists", app)
+		return "", config.ModePerSession
 	case s.Cwd == "." || strings.HasPrefix(s.Cwd, "./") || strings.HasPrefix(s.Command, "./"):
-		return "it runs relative to each session's folder; it stays until per-project mode exists"
+		return "", config.ModePerProject
 	}
 	if interpreters[filepath.Base(s.Command)] {
 		for _, a := range s.Args {
@@ -92,17 +100,16 @@ func unshareable(s protocol.AgentServer) string {
 			}
 			for _, x := range s.Args {
 				if strings.Contains(x, ".app/") {
-					app := x[:strings.Index(x, ".app/")]
-					return fmt.Sprintf("it comes with %s, which manages it; it stays until per-session mode exists", app[strings.LastIndex(app, "/")+1:])
+					return "", config.ModePerSession
 				}
 			}
 			if !filepath.IsAbs(a) {
-				return fmt.Sprintf("it runs %s from each session's folder; it stays until per-project mode exists", a)
+				return "", config.ModePerProject
 			}
 			break
 		}
 	}
-	return ""
+	return "", ""
 }
 
 func asConfig(s protocol.AgentServer) config.Server {
@@ -114,10 +121,14 @@ func asConfig(s protocol.AgentServer) config.Server {
 	if args == nil {
 		args = []string{}
 	}
-	if s.Transport == "http" {
-		return config.Server{Name: s.Name, URL: s.URL, Headers: s.Headers, Args: []string{}, Env: map[string]string{}, Enabled: true, Mode: config.ModeShared}
+	mode := s.Mode
+	if mode == "" {
+		mode = config.ModeShared
 	}
-	return config.Server{Name: s.Name, Command: s.Command, Args: args, Env: env, Cwd: s.Cwd, Enabled: true, Mode: config.ModeShared}
+	if s.Transport == "http" {
+		return config.Server{Name: s.Name, URL: s.URL, Headers: s.Headers, Args: []string{}, Env: map[string]string{}, Enabled: true, Mode: mode}
+	}
+	return config.Server{Name: s.Name, Command: s.Command, Args: args, Env: env, Cwd: s.Cwd, Enabled: true, Mode: mode}
 }
 
 func (a *app) agentServersCmd() *cobra.Command {

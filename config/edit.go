@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -247,6 +248,12 @@ func UpdateServer(path, name string, p protocol.ServerPatch) (string, error) {
 				return errors.New("the idle timeout can't be negative")
 			}
 			e["idleTimeoutSecs"] = *p.IdleTimeoutSecs
+		}
+		if p.Mode != nil {
+			if !slices.Contains(Modes, *p.Mode) {
+				return fmt.Errorf("the mode is shared, per-session or per-project, not %q", *p.Mode)
+			}
+			e["mode"] = *p.Mode
 		}
 		_, err = ParseServer(e)
 		return err

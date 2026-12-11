@@ -208,7 +208,7 @@ func (h *Hub) relay(s *Session, id any, server, method string, params map[string
 		s.send(protocol.Error(id, protocol.InvalidParams, server+" isn't in mcp-hub any more"))
 		return
 	}
-	r, err := srv.requestFor(s.ID, method, params)
+	r, err := srv.forSession(s).requestFor(s.ID, method, params)
 	if err != nil {
 		s.send(protocol.Error(id, err.Code, err.Message))
 		return
@@ -254,7 +254,7 @@ func (h *Hub) forwardTo(s *Session, id any, server, method string, params map[st
 		s.send(protocol.Error(id, protocol.InvalidParams, server+" isn't in mcp-hub any more"))
 		return
 	}
-	if err := srv.forward(s, id, method, params); err != nil {
+	if err := srv.forSession(s).forward(s, id, method, params); err != nil {
 		s.send(protocol.Error(id, protocol.InternalError, err.Error()))
 	}
 }
