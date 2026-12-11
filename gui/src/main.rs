@@ -73,6 +73,9 @@ struct Editing {
     name: String,
     /// A remote server: a URL and headers instead of a command and env.
     remote: bool,
+    /// shared, per-session or per-project, as it was and as chosen.
+    mode: String,
+    was_mode: String,
     url: TextEdit,
     command: TextEdit,
     env: TextEdit,
@@ -96,6 +99,7 @@ struct State {
     add_command: TextEdit,
     add_env: TextEdit,
     add_remote: bool,
+    add_mode: String,
     add_url: TextEdit,
     editing: Option<Editing>,
     removing: Option<String>,
@@ -253,6 +257,10 @@ fn add_server(st: &mut State, _tx: &mut Tx) {
     } else {
         (args(&["servers", "add", st.add_name.text.trim(), "--command-line", st.add_command.text.trim()]), "--env")
     };
+    if st.add_mode != "shared" {
+        argv.push("--mode".into());
+        argv.push(st.add_mode.clone());
+    }
     if let Err(e) = pairs_args(&st.add_env.text, flag, &mut argv) {
         st.toast = None;
         st.toast_seq += 1;
@@ -271,6 +279,7 @@ fn add_server(st: &mut State, _tx: &mut Tx) {
             st.add_command = TextEdit::new("");
             st.add_url = TextEdit::new("");
             st.add_env = TextEdit::new("");
+            st.add_mode = "shared".into();
             toast(st, tx, cli::message(&v, "Added"), false);
         }
         Err(e) => toast(st, tx, e, true),
@@ -300,9 +309,15 @@ fn start_edit(st: &mut State, name: String) {
                 .map(|k| format!("{k}={}", env[k].as_str().unwrap_or("")))
                 .collect::<Vec<_>>()
                 .join("\n");
+            let mode = match s(&v, &["mode"]) {
+                "" => "shared".to_string(),
+                m => m.to_string(),
+            };
             st.editing = Some(Editing {
                 name,
                 remote,
+                was_mode: mode.clone(),
+                mode,
                 url: TextEdit::new(s(&v, &["url"])),
                 command: TextEdit::new(if remote { String::new() } else { cmd.join(" ") }),
                 env: TextEdit::new(env_text),
@@ -324,6 +339,10 @@ fn save_edit(st: &mut State, tx: &mut Tx) {
     if let Ok(idle) = e.idle.text.trim().parse::<u64>() {
         argv.push("--idle-timeout".into());
         argv.push(idle.to_string());
+    }
+    if e.mode != e.was_mode {
+        argv.push("--mode".into());
+        argv.push(e.mode.clone());
     }
     let kept = match pairs_args(&e.env.text, flag, &mut argv) {
         Ok(k) => k,
@@ -884,6 +903,10 @@ fn server_row(p: Palette, st: &State, srv: &Value) -> El {
             meta.push(memory(n(srv, &["memoryKiB"])));
         }
         meta.push(plural(n(srv, &["sessions"]), "session", "sessions"));
+        let instances = list(srv, &["instances"]).iter().filter(|i| s(i, &["state"]) == "running").count();
+        if instances > 0 {
+            meta.push(plural(instances as u64, "process", "processes"));
+        }
     }
     match srv.get("tools").and_then(Value::as_u64) {
         Some(t) => meta.push(plural(t, "tool", "tools")),
@@ -908,6 +931,11 @@ fn server_row(p: Palette, st: &State, srv: &Value) -> El {
                 .child(live_dot(color, n(srv, &["inFlight"]) > 0))
                 .child(text(state).font(font(11.0, 600.0)).color(color))
                 .child(if b(srv, &["remote"]) { chip(p, "Remote", p.accent) } else { el() })
+                .child(match s(srv, &["mode"]) {
+                    "per-session" => chip(p, "Per session", p.secondary),
+                    "per-project" => chip(p, "Per project", p.secondary),
+                    _ => el(),
+                })
                 .child(if s(srv, &["auth"]) == "signed-in" { chip(p, "Signed in", p.green) } else { el() }),
         )
         .child(text(meta.join(" · ")).font(font(11.5, 450.0).features("tnum")).color(p.secondary).wrap());
@@ -1097,6 +1125,15 @@ fn edit_form(p: Palette, st: &State, e: &Editing) -> El {
             if e.remote { "Headers (one KEY=VALUE per line)" } else { "Environment (one KEY=VALUE per line)" },
             area(p, &e.env, "edit-env", if e.remote { "Authorization=Bearer ..." } else { "API_KEY=..." }, |st| &mut st.editing.as_mut().unwrap().env),
         ))
+        .child(labeled(
+            p,
+            "Runs",
+            mode_picker(p, "edit", &e.mode, |st, m| {
+                if let Some(e) = st.editing.as_mut() {
+                    e.mode = m;
+                }
+            }),
+        ))
         .child(labeled(p, "Stop after idle (seconds)", row().w(160.0).child(field(p, &e.idle, "edit-idle", "600", |st| &mut st.editing.as_mut().unwrap().idle, None))))
         .child(
             row()
@@ -1115,6 +1152,37 @@ fn edit_form(p: Palette, st: &State, e: &Editing) -> El {
                 .child(button(p, "Cancel", false).on_press(|st: &mut State| st.editing = None))
                 .child(busy_button(p, st, &save_key, "Save", true).map_or_else(|| spinner(p, 16.0), |b| b.on_press_tx(save_edit))),
         )
+}
+
+/// How a server runs: one process for every session, one per session, or
+/// one per project folder.
+fn mode_picker(p: Palette, prefix: &str, current: &str, set: fn(&mut State, String)) -> El {
+    let options = [
+        ("shared", "One for all sessions", "One process every session shares (the default)"),
+        ("per-session", "One per session", "For servers that keep state for whoever uses them, like an app they drive"),
+        ("per-project", "One per project", "For servers that work on the folder a session runs in, like a repository"),
+    ];
+    let mut seg = row().padding(2.0).gap(2.0).radius(8.0).fill(p.ink.alpha(if p.dark { 0.08 } else { 0.05 })).role("radiogroup").label("Runs");
+    for (id, label, help) in options {
+        let on = current == id;
+        seg = seg.child(
+            row()
+                .key(format!("{prefix}-mode-{id}"))
+                .h(24.0)
+                .px(10.0)
+                .radius(6.0)
+                .center()
+                .fill(if on { p.group } else { Color::TRANSPARENT })
+                .hover(p.ink.alpha(0.05))
+                .role("radio")
+                .checked(on)
+                .label(label)
+                .help(help)
+                .child(text(label).font(font(11.5, if on { 620.0 } else { 520.0 })).color(if on { p.text } else { p.secondary }))
+                .on_press(move |st: &mut State| set(st, id.to_string())),
+        );
+    }
+    row().child(seg)
 }
 
 /// Local (a command) or Remote (a URL) for the add form.
@@ -1164,6 +1232,7 @@ fn add_form(p: Palette, st: &State) -> El {
             },
         ))
         .child(labeled(p, "Name", field(p, &st.add_name, "add-name", "sentry", |st| &mut st.add_name, None)))
+        .child(labeled(p, "Runs", mode_picker(p, "add", &st.add_mode, |st, m| st.add_mode = m)))
         .child(if st.add_remote {
             labeled(p, "URL", field(p, &st.add_url, "add-url", "https://example.com/mcp", |st| &mut st.add_url, Some(add_server)))
         } else {
@@ -2143,6 +2212,7 @@ fn new_state(me: AppHandle<State>) -> State {
         add_command: TextEdit::new(""),
         add_env: TextEdit::new(""),
         add_remote: false,
+        add_mode: "shared".into(),
         add_url: TextEdit::new(""),
         editing: None,
         removing: None,
