@@ -102,6 +102,8 @@ struct State {
     /// The hub server being moved to an agent, and whether to keep it too.
     moving: Option<String>,
     moving_keep: bool,
+    /// The skill shown in the viewer (`skills show`'s answer).
+    viewing: Option<Value>,
     // Skills
     /// Searching skills.sh.
     browse: TextEdit,
@@ -1629,6 +1631,86 @@ fn update_line(c: &Value) -> String {
     }
 }
 
+/// Load a skill's SKILL.md into the viewer.
+fn view_skill(st: &mut State, name: String) {
+    run(st, &format!("view-{name}"), args(&["skills", "show", &name]), |st, tx, r| match r {
+        Ok(v) => st.viewing = Some(v),
+        Err(e) => toast(st, tx, e, true),
+    });
+}
+
+/// The skill viewer: its SKILL.md in full, selectable, and the files
+/// beside it. Escape or a click outside closes it.
+fn skill_viewer(p: Palette, v: &Value) -> El {
+    let name = s(v, &["name"]).to_string();
+    let path = s(v, &["path"]).to_string();
+    let content = s(v, &["content"]).to_string();
+    let files: Vec<String> = list(v, &["files"]).iter().filter_map(Value::as_str).map(String::from).collect();
+    let (copy_text, reveal_path) = (content.clone(), path.clone());
+    let mut body = col()
+        .w_full()
+        .gap(14.0)
+        .padding(20.0)
+        .child(text(content).w_full().wrap().selectable(true).font(mono(12.0, 450.0).lh(18.0)).color(p.text));
+    if b(v, &["truncated"]) {
+        body = body.child(note(p, "Only the first megabyte is shown."));
+    }
+    if !files.is_empty() {
+        let mut box_ = col().w_full().gap(3.0).child(text(format!("Also in this folder ({})", files.len())).font(font(12.0, 650.0)).color(p.secondary));
+        for f in files.iter().take(200) {
+            box_ = box_.child(text(f.clone()).font(mono(11.0, 450.0)).color(p.tertiary).truncate());
+        }
+        if files.len() > 200 {
+            box_ = box_.child(text(format!("and {} more", files.len() - 200)).font(font(11.0, 450.0)).color(p.tertiary));
+        }
+        body = body.child(el().w_full().h(0.5).fill(p.hairline)).child(box_);
+    }
+    let sheet = col()
+        .key("skill-viewer")
+        .w_full()
+        .h_full()
+        .radius(12.0)
+        .continuous_corners()
+        .fill(p.ground)
+        .border(0.5, p.hairline)
+        .clip_rounded(12.0)
+        .role("dialog")
+        .label(format!("{name} SKILL.md"))
+        .modal(true, |st: &mut State| st.viewing = None)
+        .child(
+            row()
+                .w_full()
+                .px(20.0)
+                .py(14.0)
+                .gap(10.0)
+                .center_y()
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .gap(2.0)
+                        .child(text(name.clone()).font(font(15.0, 650.0)).color(p.text))
+                        .child(text(format!("{path}/SKILL.md")).font(mono(11.0, 450.0)).color(p.secondary).truncate_head()),
+                )
+                .child(button(p, "Copy", false).on_press_tx(move |st: &mut State, tx| copy(st, tx, &copy_text, "Copied SKILL.md")))
+                .child(button(p, "Show in Finder", false).on_press_tx(move |st: &mut State, tx| {
+                    if let Err(e) = cli::reveal(&reveal_path) {
+                        toast(st, tx, e, true);
+                    }
+                }))
+                .child(button(p, "Close", true).on_press(|st: &mut State| st.viewing = None)),
+        )
+        .child(el().w_full().h(0.5).fill(p.hairline))
+        .child(col().key("skill-viewer-scroll").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(body));
+    el().key("skill-viewer-scrim")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(Color::BLACK.alpha(if p.dark { 0.45 } else { 0.25 }))
+        .px(48.0)
+        .py(36.0)
+        .transition(Transition::opacity())
+        .child(sheet)
+}
+
 fn installed_row(p: Palette, st: &State, i: &Value) -> El {
     let name = s(i, &["name"]).to_string();
     let kind = s(i, &["kind"]);
@@ -1639,13 +1721,21 @@ fn installed_row(p: Palette, st: &State, i: &Value) -> El {
     };
     let path = s(i, &["path"]).to_string();
     let reveal_path = path.clone();
-    let mut trailing = row().gap(10.0).center_y().child(
-        glyph_button(p, format!("reveal-{name}"), &glyphs::FINDER, format!("Show {name} in Finder")).on_press_tx(move |st: &mut State, tx| {
-            if let Err(e) = cli::reveal(&reveal_path) {
-                toast(st, tx, e, true);
-            }
-        }),
-    );
+    let shown = name.clone();
+    let mut trailing = row()
+        .gap(10.0)
+        .center_y()
+        .child(match st.busy.contains(&format!("view-{name}")) {
+            true => spinner(p, 16.0),
+            false => glyph_button(p, format!("view-{name}"), &glyphs::BOOK, format!("Read {name}'s SKILL.md")).on_press(move |st: &mut State| view_skill(st, shown.clone())),
+        })
+        .child(
+            glyph_button(p, format!("reveal-{name}"), &glyphs::FINDER, format!("Show {name} in Finder")).on_press_tx(move |st: &mut State, tx| {
+                if let Err(e) = cli::reveal(&reveal_path) {
+                    toast(st, tx, e, true);
+                }
+            }),
+        );
     let check = st.checks.as_ref().and_then(|c| c.get(&name)).filter(|v| s(v, &["status"]) == "available");
     let has_update = check.is_some();
     if kind == "source" {
@@ -1982,7 +2072,16 @@ fn view(st: &State, cx: &mut Cx<State>) -> El {
     if cli::binary().is_none() {
         content = content.child(row().w_full().px(28.0).pb(16.0).child(warning(p, "Can't find the mcp-hub command. Put it on your PATH or next to this app.")));
     }
-    row().key("root").on_key(keys).w_full().h_full().fill(p.ground).child(sidebar(p, st)).child(el().w(0.5).h_full().fill(p.hairline)).child(content)
+    row()
+        .key("root")
+        .on_key(keys)
+        .w_full()
+        .h_full()
+        .fill(p.ground)
+        .child(sidebar(p, st))
+        .child(el().w(0.5).h_full().fill(p.hairline))
+        .child(content)
+        .children(st.viewing.as_ref().map(|v| skill_viewer(p, v)))
 }
 
 /// ⌘W closes the window; ⌘1 and ⌘2 switch tabs; ⌘N adds a server; ⌘,
@@ -2049,6 +2148,7 @@ fn new_state(me: AppHandle<State>) -> State {
         removing: None,
         moving: None,
         moving_keep: false,
+        viewing: None,
         browse: TextEdit::new(""),
         found: None,
         audits: std::collections::BTreeMap::new(),
