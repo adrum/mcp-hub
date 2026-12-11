@@ -78,7 +78,9 @@ func (o Options) skillsHome() skills.Home {
 	if o.SkillsHome != nil {
 		return *o.SkillsHome
 	}
-	return skills.DefaultHome()
+	// The hub's own layout, not the default one: an app embedding the hub
+	// (Butler) keeps its skills in its own store.
+	return skills.HomeFor(o.Layout)
 }
 
 // Hub is a running hub.
