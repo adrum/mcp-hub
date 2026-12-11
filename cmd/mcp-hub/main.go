@@ -7,7 +7,7 @@ import "github.com/adrum/mcp-hub/cli"
 // passes the label from BUNDLE_ID in .env): -ldflags "-X main.version=1.2.3
 // -X main.launchAgentLabel=com.example.mcp-hub.daemon".
 var (
-	version          = "0.3.1"
+	version          = "0.3.2"
 	launchAgentLabel = "local.mcp-hub.daemon"
 )
 
