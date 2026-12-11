@@ -319,6 +319,12 @@ func TestSkillsStoreFollowsNpxSkillsLayout(t *testing.T) {
 	if r := e.cli("skills", "add", url, "--skill", "alpha"); r["exitError"] != nil {
 		t.Fatal(r)
 	}
+	if show := e.cli("skills", "show", "alpha"); !strings.Contains(fmt.Sprint(show["content"]), "# alpha") || show["files"] == nil {
+		t.Fatalf("skills show: %v", show)
+	}
+	if r := e.cli("skills", "show", "nope"); r["error"] == nil {
+		t.Fatal(r)
+	}
 	if got := dig(e.cli("skills", "store"), "store"); got != "hub" {
 		t.Fatalf("default store: %v", got)
 	}

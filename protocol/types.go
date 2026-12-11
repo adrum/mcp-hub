@@ -250,6 +250,17 @@ type AgentsReport struct {
 
 // InstalledSkill is a skill installed in the agents' skill folders (the
 // layout npx skills uses), as `skills installed` reports it.
+// SkillFile is one skill's SKILL.md and the files beside it.
+type SkillFile struct {
+	Name string `json:"name"`
+	// Path is the skill's folder.
+	Path    string `json:"path"`
+	Content string `json:"content"`
+	// Files are the other files in the folder, relative to it.
+	Files     []string `json:"files"`
+	Truncated bool     `json:"truncated,omitempty"`
+}
+
 type InstalledSkill struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -182,6 +183,81 @@ func (a *app) skillUpdateCmd() *cobra.Command {
 				}
 			}
 			return a.print(out, human)
+		},
+	}
+}
+
+// skillFolder finds an installed or served skill's folder by name.
+func (a *app) skillFolder(name string) string {
+	if list, err := skills.List(a.skillsHome(), nil, nil); err == nil {
+		for _, s := range list {
+			if s.Name == name && s.Path != "" {
+				return s.Path
+			}
+		}
+	}
+	if cfg, err := config.Load(a.layout().ConfigFile); err == nil {
+		for _, d := range cfg.SkillFolders {
+			dir := filepath.Join(config.Expand(d, a.layout().BaseDir()), name)
+			if _, err := os.Stat(filepath.Join(dir, "SKILL.md")); err == nil {
+				return dir
+			}
+		}
+	}
+	return ""
+}
+
+func (a *app) skillShowCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "show NAME",
+		Short: "Print a skill's SKILL.md and list the files beside it",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			name := args[0]
+			dir := a.skillFolder(name)
+			if dir == "" {
+				return fmt.Errorf("no installed skill named %s", name)
+			}
+			const limit = 1 << 20
+			b, err := os.ReadFile(filepath.Join(dir, "SKILL.md"))
+			if err != nil {
+				return err
+			}
+			f := protocol.SkillFile{Name: name, Path: config.Tilde(dir), Files: []string{}}
+			if len(b) > limit {
+				b, f.Truncated = b[:limit], true
+			}
+			f.Content = string(b)
+			root, _ := filepath.EvalSymlinks(dir)
+			if root == "" {
+				root = dir
+			}
+			filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+				if err != nil || p == root {
+					return nil
+				}
+				if strings.HasPrefix(d.Name(), ".") {
+					if d.IsDir() {
+						return filepath.SkipDir
+					}
+					return nil
+				}
+				if !d.IsDir() && !(d.Name() == "SKILL.md" && filepath.Dir(p) == root) {
+					if rel, err := filepath.Rel(root, p); err == nil && len(f.Files) < 500 {
+						f.Files = append(f.Files, rel)
+					}
+				}
+				return nil
+			})
+			return a.print(f, func(w io.Writer) {
+				fmt.Fprint(w, f.Content)
+				if len(f.Files) > 0 {
+					fmt.Fprintf(w, "\n--- also in %s:\n", f.Path)
+					for _, x := range f.Files {
+						fmt.Fprintln(w, "  "+x)
+					}
+				}
+			})
 		},
 	}
 }
