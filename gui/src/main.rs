@@ -257,8 +257,13 @@ fn add_server(st: &mut State, _tx: &mut Tx) {
         st.toast = Some(Toast { text: e, failed: true, seq: st.toast_seq, until: Instant::now() + TOAST_FOR });
         return;
     }
-    run(st, "add-server", argv, |st, tx, r| match r {
+    let (remote, added) = (st.add_remote, st.add_name.text.trim().to_string());
+    run(st, "add-server", argv, move |st, tx, r| match r {
         Ok(v) => {
+            if remote {
+                // Sign in now if it asks for it; the browser opens.
+                sign_in(st, added.clone());
+            }
             st.adding = false;
             st.add_name = TextEdit::new("");
             st.add_command = TextEdit::new("");
@@ -266,6 +271,14 @@ fn add_server(st: &mut State, _tx: &mut Tx) {
             st.add_env = TextEdit::new("");
             toast(st, tx, cli::message(&v, "Added"), false);
         }
+        Err(e) => toast(st, tx, e, true),
+    });
+}
+
+/// Sign the hub in to a remote server: the browser opens its sign-in page.
+fn sign_in(st: &mut State, name: String) {
+    run(st, &format!("signin-{name}"), args(&["servers", "login", &name]), |st, tx, r| match r {
+        Ok(v) => toast(st, tx, cli::message(&v, "Signed in"), false),
         Err(e) => toast(st, tx, e, true),
     });
 }
@@ -859,7 +872,8 @@ fn state_of(p: Palette, running_hub: bool, srv: &Value) -> (String, Color) {
 fn server_row(p: Palette, st: &State, srv: &Value) -> El {
     let name = s(srv, &["name"]).to_string();
     let hub_running = b(&st.snap, &["status", "running"]);
-    let (state, color) = state_of(p, hub_running, srv);
+    let needs_sign_in = s(srv, &["auth"]) == "needs-sign-in";
+    let (state, color) = if needs_sign_in && hub_running { ("Signed out".into(), p.orange) } else { state_of(p, hub_running, srv) };
     let enabled = b(srv, &["enabled"]);
     let running = s(srv, &["state"]) == "running";
     let mut meta = Vec::new();
@@ -891,13 +905,14 @@ fn server_row(p: Palette, st: &State, srv: &Value) -> El {
                 .child(text(name.clone()).font(font(13.0, 600.0)).color(if enabled { p.text } else { p.secondary }))
                 .child(live_dot(color, n(srv, &["inFlight"]) > 0))
                 .child(text(state).font(font(11.0, 600.0)).color(color))
-                .child(if b(srv, &["remote"]) { chip(p, "Remote", p.accent) } else { el() }),
+                .child(if b(srv, &["remote"]) { chip(p, "Remote", p.accent) } else { el() })
+                .child(if s(srv, &["auth"]) == "signed-in" { chip(p, "Signed in", p.green) } else { el() }),
         )
         .child(text(meta.join(" · ")).font(font(11.5, 450.0).features("tnum")).color(p.secondary).wrap());
     let command = s(srv, &["command"]).to_string();
     info = info.child(text(command.clone()).font(mono(10.5, 450.0)).color(p.tertiary).truncate().help(command));
     let err = s(srv, &["lastError"]);
-    if !err.is_empty() && s(srv, &["state"]) != "running" {
+    if !err.is_empty() && s(srv, &["state"]) != "running" && !needs_sign_in {
         info = info.child(text(err.to_string()).w_full().wrap().max_lines(2).font(font(11.0, 500.0).lh(14.0)).color(p.red));
     }
 
@@ -915,6 +930,14 @@ fn server_row(p: Palette, st: &State, srv: &Value) -> El {
     } else {
         let (edit, ask, flip, restart) = (name.clone(), name.clone(), name.clone(), name.clone());
         let mut r = row().gap(4.0).center_y();
+        if s(srv, &["auth"]) == "needs-sign-in" {
+            let who = name.clone();
+            r = r.child(match busy_button(p, st, &format!("signin-{name}"), "Sign In", true) {
+                None => spinner(p, 16.0),
+                Some(b) => b.help("Open the server's sign-in page in your browser").on_press(move |st: &mut State| sign_in(st, who.clone())),
+            });
+            r = r.child(el().w(4.0));
+        }
         if running {
             r = r.child(
                 glyph_button(p, format!("restart-{name}"), &glyphs::POWER, format!("Restart {name}"))
@@ -1077,6 +1100,15 @@ fn edit_form(p: Palette, st: &State, e: &Editing) -> El {
             row()
                 .w_full()
                 .gap(8.0)
+                .child(if e.remote {
+                    let (who, key) = (e.name.clone(), format!("signout-{}", e.name));
+                    busy_button(p, st, &key, "Sign Out", false).map_or_else(
+                        || spinner(p, 16.0),
+                        |b| b.help("Forget the hub's sign-in to this server").on_press(move |st: &mut State| act(st, &format!("signout-{who}"), args(&["servers", "logout", &who]))),
+                    )
+                } else {
+                    el()
+                })
                 .child(spacer())
                 .child(button(p, "Cancel", false).on_press(|st: &mut State| st.editing = None))
                 .child(busy_button(p, st, &save_key, "Save", true).map_or_else(|| spinner(p, 16.0), |b| b.on_press_tx(save_edit))),
@@ -1124,7 +1156,7 @@ fn add_form(p: Palette, st: &State) -> El {
         .child(note(
             p,
             if st.add_remote {
-                "The hub connects to it over Streamable HTTP the first time an agent calls it, and every session shares the connection. Put API keys in headers; servers that need an OAuth sign-in don't work through the hub yet."
+                "The hub connects to it over Streamable HTTP the first time an agent calls it, and every session shares the connection. Put API keys in headers; if it needs a sign-in, your browser opens to sign the hub in once."
             } else {
                 "It starts the first time an agent calls it, and every session shares the one process."
             },
