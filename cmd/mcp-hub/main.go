@@ -4,7 +4,7 @@ package main
 import "github.com/adrum/mcp-hub/cli"
 
 // version is set at release time: -ldflags "-X main.version=1.2.3".
-var version = "0.2.0-dev"
+var version = "0.3.0"
 
 func main() {
 	cli.Main(cli.Options{
