@@ -110,6 +110,5 @@ cargo build --release -p mcp-hub-gui            # the Mac app (finds mcp-hub bes
 ## Roadmap
 
 - `per-session` and `per-project` modes, and per-project tool filtering using the cwd the shim reports.
-- OAuth sign-in for remote servers (API-key headers work today).
 - 2026-07-28 for remote (Streamable HTTP) servers, and the Tasks extension's 2026 form.
 - A signed app bundle with updates.
