@@ -328,15 +328,37 @@ func (a *app) installCmd() *cobra.Command {
 			domain := fmt.Sprintf("gui/%d", os.Getuid())
 			// Replace a previous registration (say, from an older binary path),
 			// and any hub still running, so the new one can take the socket.
-			exec.Command("/bin/launchctl", "bootout", domain+"/"+a.LaunchAgentLabel).Run()
-			if err := a.stopRunningHub(10 * time.Second); err != nil {
-				return err
-			}
+			target := domain + "/" + a.LaunchAgentLabel
+			// The plist is written first: sessions whose hub went away load
+			// the LaunchAgent themselves, and should get the new one.
 			if err := os.WriteFile(path, []byte(plist), 0o644); err != nil {
 				return err
 			}
-			if out, err := exec.Command("/bin/launchctl", "bootstrap", domain, path).CombinedOutput(); err != nil {
-				return fmt.Errorf("launchctl bootstrap failed: %s", strings.TrimSpace(string(out)))
+			exec.Command("/bin/launchctl", "bootout", target).Run()
+			// bootout returns before launchd has removed the job; bootstrapping
+			// again before that fails ("Input/output error").
+			for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+				if exec.Command("/bin/launchctl", "print", target).Run() != nil {
+					break
+				}
+			}
+			if err := a.stopRunningHub(10 * time.Second); err != nil {
+				return err
+			}
+			var out []byte
+			var err error
+			for try := 0; ; try++ {
+				if out, err = exec.Command("/bin/launchctl", "bootstrap", domain, path).CombinedOutput(); err == nil {
+					break
+				}
+				// A session's shim loaded it meanwhile (from the new plist).
+				if exec.Command("/bin/launchctl", "print", target).Run() == nil {
+					break
+				}
+				if try == 4 {
+					return fmt.Errorf("launchctl bootstrap failed: %s", strings.TrimSpace(string(out)))
+				}
+				time.Sleep(time.Duration(try+1) * 300 * time.Millisecond)
 			}
 			msg := "The hub now starts at login and restarts if it stops"
 			return a.print(protocol.Edited{Message: msg}, func(w io.Writer) {

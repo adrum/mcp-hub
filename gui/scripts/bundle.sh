@@ -94,9 +94,7 @@ if [ -n "$install" ]; then
   ditto "$app" "$dest"
   # Keep the hub running from the installed copy, if it was kept running.
   if [ -f "$HOME/Library/LaunchAgents/com.austindrummond.mcp-hub.daemon.plist" ]; then
-    # launchd can still be tearing the old job down; try once more.
-    "$dest/Contents/MacOS/mcp-hub" install >/dev/null 2>&1 ||
-      { sleep 2; "$dest/Contents/MacOS/mcp-hub" install >/dev/null; }
+    "$dest/Contents/MacOS/mcp-hub" install >/dev/null
   fi
   open "$dest"
   echo "installed $dest"
