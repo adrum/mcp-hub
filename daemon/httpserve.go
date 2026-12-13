@@ -289,7 +289,7 @@ func httpError(w http.ResponseWriter, status int, code int, msg string) {
 func (f *httpFront) serve(w http.ResponseWriter, r *http.Request) {
 	token := f.tokenName(r)
 	if token == "" {
-		w.Header().Set("WWW-Authenticate", `Bearer realm="mcp-hub"`)
+		w.Header().Set("WWW-Authenticate", fmt.Sprintf("Bearer realm=%q", f.hub.opts.appName()))
 		httpError(w, http.StatusUnauthorized, protocol.InvalidRequest, "a valid bearer token is required")
 		return
 	}
