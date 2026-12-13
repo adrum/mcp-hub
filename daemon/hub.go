@@ -95,6 +95,21 @@ func (h *Hub) skillsHome() skills.Home {
 	return h.opts.skillsHome().WithStore(h.config().SkillsStore)
 }
 
+// appName and command are the app's names in messages users see.
+func (o Options) appName() string {
+	if o.AppName != "" {
+		return o.AppName
+	}
+	return protocol.DefaultAppName
+}
+
+func (o Options) command() string {
+	if o.Command != "" {
+		return o.Command
+	}
+	return protocol.DefaultCommand
+}
+
 func (o Options) skillsHome() skills.Home {
 	if o.SkillsHome != nil {
 		return *o.SkillsHome
@@ -213,7 +228,7 @@ func Run(ctx context.Context, opts Options) error {
 		sessionMap: map[int64]*Session{}, resSubs: map[resourceKey]map[int64]bool{}, tasks: map[string]taskOwner{}, parked: map[string]parked{}, catChanged: make(chan struct{}), lastActive: time.Now(),
 		local: &LocalSkills{Skills: map[string]*LocalSkill{}}, subs: map[*protocol.Conn]bool{},
 	}
-	h.cat = buildCatalog(nil, nil, h.skillDisabled, opts.AppName)
+	h.cat = buildCatalog(nil, nil, h.skillDisabled, opts.appName())
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -509,7 +524,7 @@ func (h *Hub) rebuildCatalog() {
 			local = append(local, ls.Skills[n].entry())
 		}
 	}
-	next := buildCatalog(sources, local, h.skillDisabled, h.opts.AppName)
+	next := buildCatalog(sources, local, h.skillDisabled, h.opts.appName())
 	h.mu.Lock()
 	prev := h.cat
 	h.cat = next

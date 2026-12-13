@@ -109,7 +109,7 @@ func (o *Options) defaults() {
 		o.ServerName = "mcp-hub"
 	}
 	if o.AppName == "" {
-		o.AppName = "MCP Hub"
+		o.AppName = protocol.DefaultAppName
 	}
 	agents.AppName = o.AppName
 

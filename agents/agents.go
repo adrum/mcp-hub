@@ -32,7 +32,7 @@ const (
 
 // AppName names the app in messages ("MCP Hub"; an embedding app sets its
 // own through cli.Options.AppName).
-var AppName = "MCP Hub"
+var AppName = protocol.DefaultAppName
 
 // IDs lists the agent ids, for help text.
 const IDs = "claude-code|codex|claude-desktop|cursor|vscode"

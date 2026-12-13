@@ -23,6 +23,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/adrum/mcp-hub/protocol"
 )
 
 // Token is what a sign-in leaves: the tokens and what's needed to refresh
@@ -278,7 +280,7 @@ type ClientInfo struct {
 }
 
 // DefaultClient is MCP Hub's.
-var DefaultClient = ClientInfo{Name: "MCP Hub", URI: "https://austindrummond.com/apps/mcp-hub"}
+var DefaultClient = ClientInfo{Name: protocol.DefaultAppName, URI: "https://austindrummond.com/apps/mcp-hub"}
 
 func (c ClientInfo) orDefault() ClientInfo {
 	if c.Name == "" {

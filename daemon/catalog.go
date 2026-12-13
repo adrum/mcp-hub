@@ -3,6 +3,7 @@ package daemon
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/adrum/mcp-hub/protocol"
 	"sort"
 	"strings"
 )
@@ -62,7 +63,7 @@ type catalogSource struct {
 // ServerSkillID is how config names a server's skill: server/name.
 func ServerSkillID(server, skill string) string { return server + "/" + skill }
 
-// app names the hub in the instructions ("" for mcp-hub).
+// app names the hub in the instructions.
 func buildCatalog(sources []catalogSource, local []map[string]any, disabled func(string) bool, app string) *Catalog {
 	sort.Slice(sources, func(a, b int) bool { return sources[a].name < sources[b].name })
 	var pairs []toolPair
@@ -187,7 +188,7 @@ func withoutTaskSupport(def map[string]any) map[string]any {
 
 func instructions(sources []catalogSource, app string) string {
 	if app == "" {
-		app = "mcp-hub"
+		app = protocol.DefaultAppName
 	}
 	var b strings.Builder
 	b.WriteString(app + " serves the tools of several MCP servers through one connection. " +

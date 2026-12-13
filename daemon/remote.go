@@ -66,13 +66,7 @@ func (s *Server) openRemote(gen uint64, spec config.Server) error {
 		c.auth = s.bearer
 		c.signedIn = s.setSignedIn
 	}
-	app, command := s.hub.opts.AppName, s.hub.opts.Command
-	if app == "" {
-		app = "MCP Hub"
-	}
-	if command == "" {
-		command = "mcp-hub"
-	}
+	app, command := s.hub.opts.appName(), s.hub.opts.command()
 	c.loginHint = fmt.Sprintf("use Sign In in %s, or run `%s servers login %s`", app, command, s.Name)
 	s.mu.Lock()
 	if s.generation != gen || s.phase != phaseStarting {
