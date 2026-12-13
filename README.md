@@ -19,6 +19,10 @@ mcp-hub CLI, the Mac app, Butler ──┘                                     (
 - **Modes**: a server runs `shared` (one process for every session, the default), `per-session` (one per agent session) or `per-project` (one per working folder, answering `roots/list` with it). Shared servers get `_meta["io.mcp-hub/session"]` = `{id, cwd}` on every request, so a server that reads it can keep per-session state and still run once.
 - **Remote servers**: Streamable HTTP servers run through the hub too, with API-key headers or an OAuth sign-in (`servers login`), kept in the Keychain and renewed as needed.
 
+## Over HTTP
+
+Off by default. `http enable` serves the hub to MCP clients over Streamable HTTP on a unix socket beside the hub's (`Run/http.sock`, or the embedding app's `daemon.Options.HTTPSocket`) and, with `--addr`, a TCP address, which must be loopback unless `--public`. Every request needs a bearer token: `http token` prints the default one (`--rotate` replaces it), and `http token add|remove NAME` gives a separate one to, say, a VM; the log records which token opened each session. Tokens are in `Config/http-tokens.json` (0600). Each HTTP session is a hub session, with its project folder from the `Mcp-Project-Dir` header or `?cwd=`. Anyone with a token can use every tool the hub serves.
+
 ## Protocol
 
 The hub speaks MCP 2025-11-25 and earlier with an `initialize` handshake, and 2026-07-28 (stateless, `server/discover`, `subscriptions/listen`, multi round-trip requests) to agents and servers alike, bridging between them: a server on either version works for an agent on either. It passes through resources (with subscriptions), prompts, completions, MCP Apps (`ui://` resources, app-only tools hidden from clients that don't render apps), Tasks (2025-11-25, and the 2026 `io.modelcontextprotocol/tasks` extension between parties that both speak it) and Skills over MCP.
@@ -66,6 +70,7 @@ mcp-hub start | stop       run the hub in the background, or stop it
 mcp-hub install | uninstall  run the hub as a LaunchAgent (<BUNDLE_ID>.daemon)
 mcp-hub config             where things live; config client-metadata URL prints the OAuth client document
 mcp-hub daemon             run the hub in the foreground (--take-over replaces a running hub)
+mcp-hub http               serve the hub over Streamable HTTP too: http enable [--addr] [--public], disable, token
 ```
 
 `AGENT` is `claude-code`, `codex`, `claude-desktop`, `cursor` or `vscode`. Claude Code and Codex are changed through their own CLIs; Claude Desktop, Cursor and VS Code through their JSON config files (only the servers, keeping everything else; a VS Code file with comments isn't rewritten). Each agent's config is backed up first, in `Data/backups/`.

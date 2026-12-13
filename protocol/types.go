@@ -61,6 +61,15 @@ type ServersRefreshed struct {
 	Results []ServerRefreshed `json:"results"`
 }
 
+// HTTPStatus is the hub serving MCP over HTTP.
+type HTTPStatus struct {
+	Serving  bool   `json:"serving"`
+	Socket   string `json:"socket"`
+	Addr     string `json:"addr,omitempty"`
+	Public   bool   `json:"public,omitempty"`
+	Sessions int    `json:"sessions"`
+}
+
 // Status is the hub at a glance.
 type Status struct {
 	Running   bool   `json:"running"`
@@ -80,6 +89,8 @@ type Status struct {
 	// LaunchAgent: installed, not installed, or unavailable (a test setup,
 	// or an app that runs the hub itself).
 	LaunchAgent string `json:"launchAgent,omitempty"`
+	// HTTP is the hub's MCP over HTTP, when it's serving it.
+	HTTP *HTTPStatus `json:"http,omitempty"`
 	// Custom is true when environment overrides point mcp-hub somewhere
 	// other than the real, per-user setup (a test or sandbox).
 	Custom bool `json:"custom,omitempty"`

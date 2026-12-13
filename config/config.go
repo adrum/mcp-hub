@@ -53,6 +53,8 @@ type Config struct {
 	Skipped []protocol.Skipped
 	// SkillFolders as written (see Expand).
 	SkillFolders []string
+	// HTTP: serving the hub over MCP Streamable HTTP (off unless enabled).
+	HTTP HTTPConfig
 	// BuiltinSkillFolders are folders of skills the embedding app ships
 	// (Butler's): served like SkillFolders, but never in the file.
 	BuiltinSkillFolders []string
@@ -377,6 +379,11 @@ func Parse(text []byte) (*Config, error) {
 	}
 	if m, ok := doc.(map[string]any); ok {
 		c.SkillFolders, c.DisabledSkills = skillsSection(m, &c.Skipped)
+		if hc, ok := m["http"].(map[string]any); ok {
+			c.HTTP.Enabled, _ = hc["enabled"].(bool)
+			c.HTTP.Addr, _ = hc["addr"].(string)
+			c.HTTP.Public, _ = hc["public"].(bool)
+		}
 		if sk, ok := m["skills"].(map[string]any); ok {
 			c.SkillsStore, _ = sk["store"].(string)
 			if list, ok := sk["served"].([]any); ok {

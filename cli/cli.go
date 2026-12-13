@@ -74,6 +74,9 @@ type Options struct {
 	// AppName is the app's name in messages ("MCP Hub"); an embedding app
 	// sets its own (Butler).
 	AppName string
+	// HTTPSocket is where the hub serves MCP over HTTP when enabled (see
+	// daemon.Options).
+	HTTPSocket string
 	// BuiltinsFunc gives built-in servers that change while the hub runs
 	// (see daemon.Options).
 	BuiltinsFunc func() []config.Server
@@ -179,7 +182,7 @@ func NewCommand(o Options) *cobra.Command {
 	root.PersistentFlags().BoolVar(&a.json, "json", false, "print JSON (for scripts and UIs)")
 	root.AddCommand(
 		a.daemonCmd(), a.startCmd(), a.stopCmd(), a.statusCmd(), a.serversCmd(),
-		a.sessionsCmd(), a.skillsCmd(), a.importCmd(), a.agentsCmd(), a.configCmd(),
+		a.sessionsCmd(), a.skillsCmd(), a.importCmd(), a.agentsCmd(), a.configCmd(), a.httpCmd(),
 	)
 	if o.LaunchAgentLabel != "" {
 		root.AddCommand(a.installCmd(), a.uninstallCmd())
@@ -370,6 +373,7 @@ func (a *app) daemonOptions(idle, prime time.Duration) daemon.Options {
 	o.Tokens = a.Tokens
 	o.BuiltinSkillFolders = a.BuiltinSkillFolders
 	o.BuiltinsFunc = a.BuiltinsFunc
+	o.HTTPSocket = a.HTTPSocket
 	o.AppName, o.Command = a.AppName, a.command()
 	if a.LaunchAgentLabel != "" {
 		o.LaunchAgent = a.launchAgentState

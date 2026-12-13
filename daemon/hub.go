@@ -69,6 +69,9 @@ type Options struct {
 	// every config load and by ReloadBuiltins; servers it adds or drops
 	// start or stop, and sessions stay connected.
 	BuiltinsFunc func() []config.Server
+	// HTTPSocket is where the hub serves MCP over HTTP when the config's
+	// http section enables it (default: http.sock beside the hub's socket).
+	HTTPSocket string
 	// OnStart, when set, gets the running hub (for ReloadBuiltins).
 	OnStart func(*Hub)
 	// Tokens keeps remote servers' OAuth sign-ins (default: the Keychain on
@@ -109,6 +112,9 @@ type Hub struct {
 	configRead bool
 	// builtinNow are the built-in servers as last evaluated.
 	builtinNow []config.Server
+	// http serves MCP over HTTP when the config enables it.
+	httpMu     sync.Mutex
+	http       *httpFront
 	sessionMap map[int64]*Session
 	cat        *Catalog
 	catChanged chan struct{}
@@ -369,6 +375,7 @@ func (h *Hub) applyConfig(cfg *config.Config) {
 	h.builtinNow = builtins
 	h.mu.Unlock()
 	cfg = withBuiltins(cfg, builtins)
+	defer h.applyHTTP(cfg.HTTP)
 	if len(h.opts.BuiltinSkillFolders) > 0 {
 		c := *cfg
 		c.BuiltinSkillFolders = h.opts.BuiltinSkillFolders
@@ -579,6 +586,7 @@ func (h *Hub) tick() {
 }
 
 func (h *Hub) shutdown() {
+	h.applyHTTP(config.HTTPConfig{})
 	var wg sync.WaitGroup
 	for _, s := range h.allServers() {
 		wg.Add(1)
@@ -616,13 +624,33 @@ func (h *Hub) serveConn(c *protocol.Conn) {
 	}
 }
 
-func (h *Hub) serveSession(c *protocol.Conn, ctx map[string]any) {
-	s := &Session{ID: h.nextSession.Add(1), Token: newSessionToken(), ConnectedAt: nowSecs(), out: c, context: ctx, upstream: map[string]upstream{}, listens: map[string]listenFilter{}}
+// newSession registers a session writing to out.
+func (h *Hub) newSession(out sessionOut, ctx map[string]any) *Session {
+	s := &Session{ID: h.nextSession.Add(1), Token: newSessionToken(), ConnectedAt: nowSecs(), out: out, context: ctx, upstream: map[string]upstream{}, listens: map[string]listenFilter{}}
 	h.mu.Lock()
 	h.sessionMap[s.ID] = s
 	h.lastActive = time.Now()
 	h.mu.Unlock()
 	h.changedSoon()
+	return s
+}
+
+// handleData serves one decoded message or batch from a session.
+func (h *Hub) handleData(s *Session, v any) {
+	switch t := v.(type) {
+	case []any:
+		for _, item := range t {
+			if m, ok := item.(map[string]any); ok {
+				h.handle(s, m)
+			}
+		}
+	case map[string]any:
+		h.handle(s, t)
+	}
+}
+
+func (h *Hub) serveSession(c *protocol.Conn, ctx map[string]any) {
+	s := h.newSession(c, ctx)
 	for {
 		line, err := c.ReadLine()
 		if err != nil {
@@ -633,18 +661,19 @@ func (h *Hub) serveSession(c *protocol.Conn, ctx map[string]any) {
 			s.send(protocol.Error(nil, protocol.ParseError, "parse error: "+err.Error()))
 			continue
 		}
-		switch t := v.(type) {
-		case []any:
-			for _, item := range t {
-				if m, ok := item.(map[string]any); ok {
-					h.handle(s, m)
-				}
-			}
-		case map[string]any:
-			h.handle(s, t)
-		}
+		h.handleData(s, v)
 	}
+	h.endSession(s)
+}
+
+// endSession forgets a session: its calls, instances, subscriptions,
+// tasks and parked questions.
+func (h *Hub) endSession(s *Session) {
 	h.mu.Lock()
+	if h.sessionMap[s.ID] != s {
+		h.mu.Unlock()
+		return
+	}
 	delete(h.sessionMap, s.ID)
 	h.lastActive = time.Now()
 	h.mu.Unlock()
@@ -696,7 +725,7 @@ func (h *Hub) status() protocol.Status {
 	st := protocol.Status{
 		Running: true, Version: h.opts.Version, Protocol: protocol.Version, PID: os.Getpid(),
 		StartedAt: h.startedAt, Socket: h.opts.Layout.Socket, Config: h.opts.Layout.ConfigFile,
-		Log: h.opts.Layout.LogFile, Servers: len(servers.Servers),
+		Log: h.opts.Layout.LogFile, Servers: len(servers.Servers), HTTP: h.httpStatus(),
 		Tools: len(h.catalog().Tools), Skills: len(h.catalog().Skills),
 	}
 	h.mu.Lock()
