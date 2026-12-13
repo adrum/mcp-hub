@@ -33,13 +33,17 @@ type upstream struct {
 	reply chan map[string]any
 }
 
+// sessionOut is where a session's messages go: a shim's socket, or an
+// HTTP session's streams.
+type sessionOut interface{ Write(m any) error }
+
 // Session is one connected agent.
 type Session struct {
 	ID int64
 	// Token identifies the session to servers (io.mcp-hub/session).
 	Token       string
 	ConnectedAt int64
-	out         *protocol.Conn
+	out         sessionOut
 
 	mu          sync.Mutex
 	context     map[string]any
