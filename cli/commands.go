@@ -211,7 +211,7 @@ func (a *app) serversCmd() *cobra.Command {
 	}
 	list := &cobra.Command{Use: "list", Short: "List servers: state, pid, memory, sessions, last call, tools", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error { return a.listServers() }}
-	cmd.AddCommand(list, a.serverAddCmd(), a.serverSetCmd(), a.serverRemoveCmd(), a.serverMoveCmd(), a.serverLoginCmd(), a.serverLogoutCmd(),
+	cmd.AddCommand(list, a.serverAddCmd(), a.serverSetCmd(), a.serverRemoveCmd(), a.serverMoveCmd(), a.serverLoginCmd(), a.serverLogoutCmd(), a.serverReloadCmd(),
 		a.serverEnableCmd(true), a.serverEnableCmd(false), a.serverRestartCmd(), a.serverShowCmd())
 	return cmd
 }
@@ -597,4 +597,26 @@ func oneLine(s string, n int) string {
 		return string(r[:n-1]) + "…"
 	}
 	return s
+}
+
+func (a *app) serverReloadCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "reload",
+		Short: "Read the config again (and the embedding app's built-in servers)",
+		Long: "Read the config file again, and ask the embedding app for its built-in servers again:\n" +
+			"servers added or removed start or stop, and sessions stay connected.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := a.dial()
+			if err != nil {
+				return errors.New("the hub isn't running; it reads the config when it starts")
+			}
+			defer c.Close()
+			if err := c.Call(protocol.MethodReload, nil, nil); err != nil {
+				return err
+			}
+			msg := "Reloaded"
+			return a.print(protocol.Edited{Message: msg}, func(w io.Writer) { fmt.Fprintln(w, msg) })
+		},
+	}
 }

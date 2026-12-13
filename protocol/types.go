@@ -73,6 +73,9 @@ type ServerConfig struct {
 	// Builtin marks a server the embedding app supplies (Options.Builtin):
 	// it isn't in the config file and can't be edited or removed there.
 	Builtin bool `json:"builtin,omitempty"`
+	// Bundle names the app a built-in server comes with ("Butler"), so a
+	// UI can group them.
+	Bundle string `json:"bundle,omitempty"`
 }
 
 // ServerPatch changes some of a server's settings; nil fields stay.
@@ -135,6 +138,8 @@ type ServerState struct {
 	Builtin bool `json:"builtin,omitempty"`
 	// Unprefixed: its tools keep their own names.
 	Unprefixed bool `json:"unprefixed,omitempty"`
+	// Bundle: the app a built-in server comes with.
+	Bundle string `json:"bundle,omitempty"`
 }
 
 // Skipped is a config entry the hub won't run, and why.

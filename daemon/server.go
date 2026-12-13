@@ -214,7 +214,8 @@ func (s *Server) readyForCatalog() bool {
 }
 
 func sameSpec(a, b config.Server) bool {
-	return config.SameLaunch(a, b) && a.Enabled == b.Enabled && a.Mode == b.Mode && a.IdleTimeoutSecs == b.IdleTimeoutSecs
+	return config.SameLaunch(a, b) && a.Enabled == b.Enabled && a.Mode == b.Mode && a.IdleTimeoutSecs == b.IdleTimeoutSecs &&
+		a.Bundle == b.Bundle && a.Unprefixed == b.Unprefixed && a.Builtin == b.Builtin
 }
 
 // setSpec applies an edited entry: restart with the new command line if it
@@ -1341,7 +1342,7 @@ func (s *Server) snapshot() protocol.ServerState {
 		Name: s.Name, Command: config.CommandLine(s.spec), Enabled: s.spec.Enabled, Mode: s.spec.Mode,
 		PID: s.pid, Remote: s.spec.URL != "", Sessions: len(s.users), LastCall: s.lastCall, Restarts: s.restarts,
 		LastError: s.lastError, Cached: s.info != nil, IdleTimeoutSecs: s.spec.IdleTimeoutSecs,
-		Builtin: s.spec.Builtin, Unprefixed: s.spec.Unprefixed, Auth: s.auth,
+		Builtin: s.spec.Builtin, Unprefixed: s.spec.Unprefixed, Bundle: s.spec.Bundle, Auth: s.auth,
 	}
 	switch {
 	case !s.spec.Enabled:

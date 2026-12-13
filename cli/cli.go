@@ -74,6 +74,9 @@ type Options struct {
 	// AppName is the app's name in messages ("MCP Hub"); an embedding app
 	// sets its own (Butler).
 	AppName string
+	// BuiltinsFunc gives built-in servers that change while the hub runs
+	// (see daemon.Options).
+	BuiltinsFunc func() []config.Server
 	// BuiltinSkillFolders are folders of skills the embedding app ships,
 	// served over MCP unless turned off (see daemon.Options).
 	BuiltinSkillFolders []string
@@ -366,6 +369,7 @@ func (a *app) daemonOptions(idle, prime time.Duration) daemon.Options {
 	o.SkillsHome = &home
 	o.Tokens = a.Tokens
 	o.BuiltinSkillFolders = a.BuiltinSkillFolders
+	o.BuiltinsFunc = a.BuiltinsFunc
 	o.AppName, o.Command = a.AppName, a.command()
 	if a.LaunchAgentLabel != "" {
 		o.LaunchAgent = a.launchAgentState

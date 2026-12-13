@@ -453,3 +453,57 @@ func TestTakeOverReplacesARunningHub(t *testing.T) {
 		return !isError(r) && text(t, r) == "two"
 	})
 }
+
+// An embedding app's built-in servers can change while the hub runs: a
+// reload adds and drops them, connected sessions see the tools change, and
+// each carries its bundle.
+func TestDynamicBuiltinServers(t *testing.T) {
+	e := newEnv(t)
+	file := filepath.Join(e.root, "builtins.json")
+	write := func(names ...string) {
+		var list []map[string]any
+		for _, n := range names {
+			f := e.fake(n, []string{"echo"})
+			f["enabled"], f["mode"], f["bundle"] = true, "shared", "Butler"
+			list = append(list, f)
+		}
+		b, _ := json.Marshal(list)
+		os.WriteFile(file, b, 0o644)
+	}
+	write("spot")
+	e.bin = embedBin
+	e.extra = []string{"EMBED_BUILTINS_FILE=" + file}
+	e.writeConfig(e.fake("plain", []string{"echo"}))
+	e.startDaemon()
+	s := e.shim()
+	s.initialize()
+	if names := s.toolNames(); !slices.Contains(names, "spot_echo") || !slices.Contains(names, "plain_echo") {
+		t.Fatalf("tools: %v", names)
+	}
+	if st := e.serverState("spot"); st["builtin"] != true || st["bundle"] != "Butler" {
+		t.Fatalf("spot: %v", st)
+	}
+	if st := e.serverState("plain"); st["bundle"] != nil {
+		t.Fatalf("plain: %v", st)
+	}
+
+	// A component installed and another removed.
+	write("rev")
+	s.clearSeen()
+	if r := e.cli("servers", "reload"); r["exitError"] != nil {
+		t.Fatal(r)
+	}
+	if s.take(isMethod("notifications/tools/list_changed"), 5*time.Second) == nil {
+		t.Fatal("no list_changed")
+	}
+	names := s.toolNames()
+	if !slices.Contains(names, "rev_echo") || slices.Contains(names, "spot_echo") {
+		t.Fatalf("after reload: %v", names)
+	}
+	if got := text(t, s.call("rev_echo", map[string]any{"text": "hi"})); got != "hi" {
+		t.Fatal(got)
+	}
+	if r := e.cli("servers", "remove", "rev"); r["error"] == nil {
+		t.Fatalf("removed a built-in: %v", r)
+	}
+}

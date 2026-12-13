@@ -64,6 +64,13 @@ type Options struct {
 	// file, so they can't be edited or removed there; a configured server
 	// with the same name is skipped.
 	Builtin []config.Server
+	// BuiltinsFunc, when set, adds built-in servers that change while the
+	// hub runs (an embedding app's installed components). It's called on
+	// every config load and by ReloadBuiltins; servers it adds or drops
+	// start or stop, and sessions stay connected.
+	BuiltinsFunc func() []config.Server
+	// OnStart, when set, gets the running hub (for ReloadBuiltins).
+	OnStart func(*Hub)
 	// Tokens keeps remote servers' OAuth sign-ins (default: the Keychain on
 	// macOS, else files under the layout's data folder).
 	Tokens oauth.Store
@@ -100,6 +107,8 @@ type Hub struct {
 	cfg        *config.Config
 	configText string
 	configRead bool
+	// builtinNow are the built-in servers as last evaluated.
+	builtinNow []config.Server
 	sessionMap map[int64]*Session
 	cat        *Catalog
 	catChanged chan struct{}
@@ -206,6 +215,9 @@ func Run(ctx context.Context, opts Options) error {
 	}()
 	logf("mcp-hub %s (pid %d) listening on %s", opts.Version, os.Getpid(), l.Socket)
 	h.reloadConfig()
+	if opts.OnStart != nil {
+		opts.OnStart(h)
+	}
 	t := time.NewTicker(tick)
 	defer t.Stop()
 	stop := func(why string) {
@@ -349,7 +361,14 @@ func (h *Hub) reloadConfig() {
 }
 
 func (h *Hub) applyConfig(cfg *config.Config) {
-	cfg = withBuiltins(cfg, h.opts.Builtin)
+	builtins := append([]config.Server{}, h.opts.Builtin...)
+	if h.opts.BuiltinsFunc != nil {
+		builtins = append(builtins, h.opts.BuiltinsFunc()...)
+	}
+	h.mu.Lock()
+	h.builtinNow = builtins
+	h.mu.Unlock()
+	cfg = withBuiltins(cfg, builtins)
 	if len(h.opts.BuiltinSkillFolders) > 0 {
 		c := *cfg
 		c.BuiltinSkillFolders = h.opts.BuiltinSkillFolders
@@ -1109,10 +1128,23 @@ func withBuiltins(cfg *config.Config, builtins []config.Server) *config.Config {
 
 // isBuiltin reports whether name is one of the embedding app's servers.
 func (h *Hub) isBuiltin(name string) bool {
-	for _, b := range h.opts.Builtin {
+	h.mu.Lock()
+	builtins := h.builtinNow
+	h.mu.Unlock()
+	for _, b := range builtins {
 		if b.Name == name {
 			return true
 		}
 	}
 	return false
+}
+
+// ReloadBuiltins evaluates Options.BuiltinsFunc again and applies the
+// config with it: built-in servers it added or dropped start or stop, the
+// tools catalog follows, and sessions stay connected.
+func (h *Hub) ReloadBuiltins() {
+	h.mu.Lock()
+	h.configRead = false
+	h.mu.Unlock()
+	h.reloadConfig()
 }
