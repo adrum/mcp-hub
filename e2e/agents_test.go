@@ -145,4 +145,11 @@ func TestAgentMessagesUseTheEmbeddersName(t *testing.T) {
 	if got["mcp-hub"]["why"] != "this is Butler" {
 		t.Fatalf("why: %v", got["mcp-hub"])
 	}
+	// The instructions agents get name it too.
+	e.writeConfig(e.fake("alpha", []string{"echo"}))
+	e.startDaemon()
+	s := e.shim()
+	if ins, _ := dig(s.initialize(), "result", "instructions").(string); !strings.HasPrefix(ins, "Butler serves") {
+		t.Fatalf("instructions: %q", ins)
+	}
 }

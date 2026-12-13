@@ -213,7 +213,7 @@ func Run(ctx context.Context, opts Options) error {
 		sessionMap: map[int64]*Session{}, resSubs: map[resourceKey]map[int64]bool{}, tasks: map[string]taskOwner{}, parked: map[string]parked{}, catChanged: make(chan struct{}), lastActive: time.Now(),
 		local: &LocalSkills{Skills: map[string]*LocalSkill{}}, subs: map[*protocol.Conn]bool{},
 	}
-	h.cat = buildCatalog(nil, nil, h.skillDisabled)
+	h.cat = buildCatalog(nil, nil, h.skillDisabled, opts.AppName)
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -509,7 +509,7 @@ func (h *Hub) rebuildCatalog() {
 			local = append(local, ls.Skills[n].entry())
 		}
 	}
-	next := buildCatalog(sources, local, h.skillDisabled)
+	next := buildCatalog(sources, local, h.skillDisabled, h.opts.AppName)
 	h.mu.Lock()
 	prev := h.cat
 	h.cat = next

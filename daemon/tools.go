@@ -118,6 +118,6 @@ func OfflineTools(cfg *config.Config, l config.Layout, name string) (protocol.Se
 	if !found {
 		return protocol.ServerTools{}, fmt.Errorf("there's no server named %s", name)
 	}
-	c := buildCatalog(sources, nil, func(string) bool { return false })
+	c := buildCatalog(sources, nil, func(string) bool { return false }, "")
 	return protocol.ServerTools{Server: name, Tools: toolsOf(c, name), Cached: true}, nil
 }

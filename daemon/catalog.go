@@ -62,7 +62,8 @@ type catalogSource struct {
 // ServerSkillID is how config names a server's skill: server/name.
 func ServerSkillID(server, skill string) string { return server + "/" + skill }
 
-func buildCatalog(sources []catalogSource, local []map[string]any, disabled func(string) bool) *Catalog {
+// app names the hub in the instructions ("" for mcp-hub).
+func buildCatalog(sources []catalogSource, local []map[string]any, disabled func(string) bool, app string) *Catalog {
 	sort.Slice(sources, func(a, b int) bool { return sources[a].name < sources[b].name })
 	var pairs []toolPair
 	var defs []map[string]any
@@ -155,7 +156,7 @@ func buildCatalog(sources []catalogSource, local []map[string]any, disabled func
 			c.resources.exact[u] = server
 		}
 	}
-	c.Instructions = instructions(sources)
+	c.Instructions = instructions(sources, app)
 	return c
 }
 
@@ -184,9 +185,12 @@ func withoutTaskSupport(def map[string]any) map[string]any {
 	return cp
 }
 
-func instructions(sources []catalogSource) string {
+func instructions(sources []catalogSource, app string) string {
+	if app == "" {
+		app = "mcp-hub"
+	}
 	var b strings.Builder
-	b.WriteString("mcp-hub serves the tools of several MCP servers through one connection. " +
+	b.WriteString(app + " serves the tools of several MCP servers through one connection. " +
 		"Each tool's name starts with its server's name and an underscore " +
 		"(for example, a server named blender with a tool get_scene is blender_get_scene). " +
 		"Prompts are named the same way; resources keep their servers' URIs.")
