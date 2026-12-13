@@ -507,3 +507,32 @@ func TestDynamicBuiltinServers(t *testing.T) {
 		t.Fatalf("removed a built-in: %v", r)
 	}
 }
+
+// servers tools lists a server's tools as agents see them; --refresh and
+// servers refresh ask the server again; with the hub stopped the list
+// comes from the cache.
+func TestServerToolsAndRefresh(t *testing.T) {
+	e := newEnv(t)
+	e.writeConfig(e.fake("alpha", []string{"echo", "sleep"}), e.fake("beta", []string{"echo"}))
+	e.startDaemon()
+	if r := e.cli("servers", "tools", "alpha"); r["error"] == nil {
+		t.Fatalf("listed tools nobody has learned: %v", r)
+	}
+	r := e.cli("servers", "tools", "alpha", "--refresh")
+	tools, _ := r["tools"].([]any)
+	if len(tools) != 2 || dig(tools, 0, "name") != "alpha_echo" || dig(tools, 0, "tool") != "echo" || dig(tools, 0, "description") != "fake tool echo" {
+		t.Fatalf("tools: %v", r)
+	}
+	rr := e.cli("servers", "refresh", "--all")
+	if res, _ := rr["results"].([]any); len(res) != 2 || dig(res, 1, "name") != "beta" || num(dig(res, 1, "tools")) != 1 || dig(res, 1, "status") != "refreshed" {
+		t.Fatalf("refresh: %v", rr)
+	}
+	if r := e.cli("servers", "refresh", "nope"); r["error"] == nil {
+		t.Fatal(r)
+	}
+	e.stopDaemon()
+	off := e.cli("servers", "tools", "beta")
+	if dig(off, "tools", 0, "name") != "beta_echo" || off["cached"] != true {
+		t.Fatalf("offline: %v", off)
+	}
+}

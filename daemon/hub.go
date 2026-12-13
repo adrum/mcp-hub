@@ -955,6 +955,9 @@ func errorText(err error) string {
 
 type nameParams struct {
 	Name    string                `json:"name"`
+	Names   []string              `json:"names"`
+	All     bool                  `json:"all"`
+	Refresh bool                  `json:"refresh"`
 	Enabled *bool                 `json:"enabled"`
 	Patch   protocol.ServerPatch  `json:"patch"`
 	Server  protocol.ServerConfig `json:"server"`
@@ -1021,6 +1024,10 @@ func (h *Hub) control(c *protocol.Conn, method string, params map[string]any) (a
 		return nil, &protocol.RPCError{Code: protocol.InvalidParams, Message: "that's a built-in server; it can't be changed or removed here"}
 	}
 	switch method {
+	case protocol.MethodServerTools:
+		return h.serverTools(p.Name, p.Refresh)
+	case protocol.MethodServerRefresh:
+		return h.refreshServers(p.Names, p.All)
 	case protocol.MethodServerAdd:
 		return h.edited(config.AddServer(path, p.Server))
 	case protocol.MethodServerUpdate:

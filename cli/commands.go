@@ -211,7 +211,7 @@ func (a *app) serversCmd() *cobra.Command {
 	}
 	list := &cobra.Command{Use: "list", Short: "List servers: state, pid, memory, sessions, last call, tools", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error { return a.listServers() }}
-	cmd.AddCommand(list, a.serverAddCmd(), a.serverSetCmd(), a.serverRemoveCmd(), a.serverMoveCmd(), a.serverLoginCmd(), a.serverLogoutCmd(), a.serverReloadCmd(),
+	cmd.AddCommand(list, a.serverAddCmd(), a.serverSetCmd(), a.serverRemoveCmd(), a.serverMoveCmd(), a.serverLoginCmd(), a.serverLogoutCmd(), a.serverReloadCmd(), a.serverToolsCmd(), a.serverRefreshCmd(),
 		a.serverEnableCmd(true), a.serverEnableCmd(false), a.serverRestartCmd(), a.serverShowCmd())
 	return cmd
 }
@@ -619,4 +619,100 @@ func (a *app) serverReloadCmd() *cobra.Command {
 			return a.print(protocol.Edited{Message: msg}, func(w io.Writer) { fmt.Fprintln(w, msg) })
 		},
 	}
+}
+
+func (a *app) serverToolsCmd() *cobra.Command {
+	refresh := false
+	cmd := &cobra.Command{
+		Use:   "tools NAME [--refresh]",
+		Short: "List a server's tools as agents see them",
+		Long: "List a server's tools, named as agents call them, from the tool cache. --refresh\n" +
+			"starts (or connects to) the server and lists them again, updating the cache.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			name := args[0]
+			var rep protocol.ServerTools
+			if c, err := a.dial(); err == nil {
+				defer c.Close()
+				if err := c.Call(protocol.MethodServerTools, map[string]any{"name": name, "refresh": refresh}, &rep); err != nil {
+					return err
+				}
+			} else if refresh {
+				return errors.New("the hub isn't running; start it to refresh a server's tools")
+			} else {
+				cfg, err := config.Load(a.layout().ConfigFile)
+				if err != nil {
+					return err
+				}
+				if rep, err = daemon.OfflineTools(cfg, a.layout(), name); err != nil {
+					return err
+				}
+			}
+			return a.print(rep, func(w io.Writer) {
+				if len(rep.Tools) == 0 {
+					fmt.Fprintf(w, "%s has no tools\n", name)
+				}
+				tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+				for _, t := range rep.Tools {
+					fmt.Fprintf(tw, "%s\t%s\n", t.Name, firstLine(t.Description))
+				}
+				tw.Flush()
+			})
+		},
+	}
+	cmd.Flags().BoolVar(&refresh, "refresh", false, "ask the server again (starting it if needed)")
+	return cmd
+}
+
+func (a *app) serverRefreshCmd() *cobra.Command {
+	all := false
+	cmd := &cobra.Command{
+		Use:   "refresh NAME... | --all",
+		Short: "Ask servers for their tools again (starting them if needed)",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if !all && len(args) == 0 {
+				return errors.New("name servers to refresh, or say --all")
+			}
+			c, err := a.dial()
+			if err != nil {
+				return errors.New("the hub isn't running; start it to refresh servers")
+			}
+			defer c.Close()
+			var rep protocol.ServersRefreshed
+			if err := c.Call(protocol.MethodServerRefresh, map[string]any{"names": args, "all": all}, &rep); err != nil {
+				return err
+			}
+			human := func(w io.Writer) {
+				for _, r := range rep.Results {
+					if r.Status == "failed" {
+						fmt.Fprintf(w, "✗ %s: %s\n", r.Name, r.Error)
+					} else {
+						fmt.Fprintf(w, "✓ %s: %d tools\n", r.Name, r.Tools)
+					}
+				}
+			}
+			var why []string
+			for _, r := range rep.Results {
+				if r.Status == "failed" {
+					why = append(why, r.Name+": "+r.Error)
+				}
+			}
+			if len(why) > 0 {
+				return a.failWith(strings.Join(why, "; "), rep, human)
+			}
+			return a.print(rep, human)
+		},
+	}
+	cmd.Flags().BoolVar(&all, "all", false, "every server that's turned on")
+	return cmd
+}
+
+func firstLine(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[:i]
+	}
+	if len(s) > 100 {
+		s = s[:97] + "..."
+	}
+	return s
 }

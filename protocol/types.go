@@ -24,9 +24,42 @@ const (
 	MethodSkillEnable    = "skills/enable"         // {skill, enabled}
 	MethodSkillServe     = "skills/serve"          // {skill, enabled}: serve a managed skill
 	MethodImport         = "import"                // ImportRequest -> ImportPlan
+	MethodServerTools    = "servers/tools"         // {name, refresh} -> ServerTools
+	MethodServerRefresh  = "servers/refresh"       // {names, all} -> ServersRefreshed
 
 	NotifyChanged = "notifications/hub/changed"
 )
+
+// ToolInfo is one of a server's tools as agents see it.
+type ToolInfo struct {
+	// Name as agents call it (prefixed unless the server is unprefixed).
+	Name string `json:"name"`
+	// Tool is the server's own name for it.
+	Tool        string `json:"tool"`
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+// ServerTools is one server's tools.
+type ServerTools struct {
+	Server string     `json:"server"`
+	Tools  []ToolInfo `json:"tools"`
+	// Cached: from the tool cache (the server wasn't asked).
+	Cached bool `json:"cached"`
+}
+
+// ServerRefreshed is one server's refresh.
+type ServerRefreshed struct {
+	Name   string `json:"name"`
+	Status string `json:"status"` // refreshed or failed
+	Tools  int    `json:"tools"`
+	Error  string `json:"error,omitempty"`
+}
+
+// ServersRefreshed is a refresh's results.
+type ServersRefreshed struct {
+	Results []ServerRefreshed `json:"results"`
+}
 
 // Status is the hub at a glance.
 type Status struct {
