@@ -166,3 +166,27 @@ func TestServersMoveBackToAnAgent(t *testing.T) {
 		t.Fatalf("moved over a different server: %v", r)
 	}
 }
+
+// agents servers move --keep copies into the hub and leaves the agent's
+// config exactly as it was (it doesn't get the hub either).
+func TestAgentServersMoveKeep(t *testing.T) {
+	e := newEnv(t)
+	os.MkdirAll(filepath.Join(e.userHome(), "Applications", "Cursor.app"), 0o755)
+	cursor := filepath.Join(e.userHome(), ".cursor", "mcp.json")
+	toolsJSON, _ := json.Marshal(fakeBin)
+	writeJSONFile(t, cursor, `{"mcpServers": {"tools": {"command": `+string(toolsJSON)+`, "args": ["--name", "tools"]}}}`)
+	before, _ := os.ReadFile(cursor)
+	r := e.cli("agents", "servers", "move", "cursor", "tools", "--keep")
+	if r["exitError"] != nil || dig(r, "results", 0, "status") != "copied" {
+		t.Fatal(r)
+	}
+	if len(e.serverState("tools")) == 0 {
+		t.Fatal("not in the hub")
+	}
+	if after, _ := os.ReadFile(cursor); string(after) != string(before) {
+		t.Fatalf("Cursor's config changed: %s", after)
+	}
+	if backups, _ := os.ReadDir(filepath.Join(e.home(), "Data", "backups")); len(backups) != 0 {
+		t.Fatal("backed up a config it didn't change")
+	}
+}

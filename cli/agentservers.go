@@ -303,8 +303,8 @@ func (a *app) agentServerRemoveCmd() *cobra.Command {
 }
 
 // moveToHub copies one agent server into the hub (unless the hub already
-// runs the same thing) and takes it out of the agent.
-func (a *app) moveToHub(ag agents.Agent, s protocol.AgentServer) error {
+// runs the same thing) and, unless keep, takes it out of the agent.
+func (a *app) moveToHub(ag agents.Agent, s protocol.AgentServer, keep bool) error {
 	if !s.Shareable {
 		return fmt.Errorf("%s stays in %s: %s", s.Name, ag.Name(), s.Why)
 	}
@@ -322,6 +322,9 @@ func (a *app) moveToHub(ag agents.Agent, s protocol.AgentServer) error {
 		} else if _, err := config.AddServer(a.layout().ConfigFile, hs); err != nil {
 			return err
 		}
+	}
+	if keep {
+		return nil
 	}
 	return ag.Remove(s.Name)
 }
@@ -446,7 +449,7 @@ func (a *app) serverMoveCmd() *cobra.Command {
 }
 
 func (a *app) agentServerMoveCmd() *cobra.Command {
-	all := false
+	all, keep := false, false
 	cmd := &cobra.Command{
 		Use:   "move AGENT NAME... | --all",
 		Short: "Move an agent's MCP servers to the hub",
@@ -470,8 +473,10 @@ func (a *app) agentServerMoveCmd() *cobra.Command {
 			if !all && len(want) == 0 {
 				return errors.New("name servers to move, or say --all")
 			}
-			if _, err := agents.Backup(ag, a.backupDir()); err != nil {
-				return fmt.Errorf("can't back up %s: %w", config.Tilde(ag.ConfigFile()), err)
+			if !keep {
+				if _, err := agents.Backup(ag, a.backupDir()); err != nil {
+					return fmt.Errorf("can't back up %s: %w", config.Tilde(ag.ConfigFile()), err)
+				}
 			}
 			results := []protocol.SkillResult{}
 			for _, s := range rep.Servers {
@@ -480,7 +485,10 @@ func (a *app) agentServerMoveCmd() *cobra.Command {
 				}
 				delete(want, s.Name)
 				r := protocol.SkillResult{Name: s.Name, Status: "moved"}
-				if err := a.moveToHub(ag, s); err != nil {
+				if keep {
+					r.Status = "copied"
+				}
+				if err := a.moveToHub(ag, s, keep); err != nil {
 					r.Status, r.Error = "failed", err.Error()
 				}
 				results = append(results, r)
@@ -494,6 +502,7 @@ func (a *app) agentServerMoveCmd() *cobra.Command {
 					moved++
 				}
 			}
+			// --keep leaves the agent as it was: it doesn't get the hub either.
 			if moved > 0 && !rep.HubAdded {
 				if err := ag.Add(protocol.AgentServer{Name: a.ServerName, Transport: "stdio", Command: a.ShimCommand[0], Args: a.ShimCommand[1:]}); err != nil {
 					return fmt.Errorf("moved, but adding %s to %s failed: %w", a.AppName, ag.Name(), err)
@@ -504,6 +513,8 @@ func (a *app) agentServerMoveCmd() *cobra.Command {
 				for _, r := range results {
 					if r.Status == "failed" {
 						fmt.Fprintf(w, "✗ %s: %s\n", r.Name, r.Error)
+					} else if r.Status == "copied" {
+						fmt.Fprintf(w, "✓ %s now runs in the hub too\n", r.Name)
 					} else {
 						fmt.Fprintf(w, "✓ %s now runs in the hub\n", r.Name)
 					}
@@ -522,5 +533,6 @@ func (a *app) agentServerMoveCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&all, "all", false, "every server that can be shared")
+	cmd.Flags().BoolVar(&keep, "keep", false, "copy into the hub and leave the agent's config alone (it isn't given the hub either)")
 	return cmd
 }
