@@ -19,7 +19,7 @@ func TestReloadBuiltinsInProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(root)
-	l := config.ButlerLayout(root)
+	l := testLayout(root)
 	l.Socket = filepath.Join(root, "s", "hub.sock")
 	var calls atomic.Int32
 	names := atomic.Value{}

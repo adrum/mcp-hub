@@ -15,7 +15,7 @@ import (
 	"strings"
 )
 
-// Layout says where everything lives. Embedders (Butler) build their own;
+// Layout says where everything lives. Embedders build their own;
 // DefaultLayout is the standalone one.
 type Layout struct {
 	// ConfigFile is the JSON config (servers, skills).
@@ -87,21 +87,6 @@ func DefaultLayout() Layout {
 		l.Legacy = ""
 	}
 	return l
-}
-
-// ButlerLayout is the layout for mcp-hub inside Butler, given Butler's
-// Application Support folder (~/Library/Application Support/Butler):
-//
-//	Config/mcp-servers.json, Data/mcp-hub/cache, Run/mcp-hub.sock,
-//	~/Library/Logs/Butler/mcp-hub.log
-func ButlerLayout(butlerRoot string) Layout {
-	return Layout{
-		ConfigFile: filepath.Join(butlerRoot, "Config", "mcp-servers.json"),
-		CacheDir:   filepath.Join(butlerRoot, "Data", "mcp-hub", "cache"),
-		SkillsDir:  filepath.Join(butlerRoot, "Data", "mcp-hub", "skills"),
-		Socket:     filepath.Join(butlerRoot, "Run", "mcp-hub.sock"),
-		LogFile:    filepath.Join(Home(), "Library", "Logs", "Butler", "mcp-hub.log"),
-	}
 }
 
 // IsDefault is true when no environment override is set: the real,

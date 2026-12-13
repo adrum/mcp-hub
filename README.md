@@ -114,13 +114,21 @@ import (
 	"github.com/adrum/mcp-hub/daemon"
 )
 
+layout := config.Layout{
+	ConfigFile: filepath.Join(appRoot, "Config", "mcp-servers.json"),
+	CacheDir:   filepath.Join(appRoot, "Data", "mcp-hub", "cache"),
+	SkillsDir:  filepath.Join(appRoot, "Data", "mcp-hub", "skills"),
+	Socket:     filepath.Join(appRoot, "Run", "mcp-hub.sock"),
+	LogFile:    filepath.Join(logsDir, "mcp-hub.log"),
+}
 rootCmd.AddCommand(cli.NewCommand(cli.Options{
-	Use:         "mcp-hub",
-	Layout:      func() config.Layout { return config.ButlerLayout(butlerRoot) },
-	ShimCommand: []string{butlerBin, "mcp-hub"},
-	StartHub:    startButlerDaemon, // Butler runs daemon.Run inside its own daemon
+	Use:         "mcp",
+	AppName:     "My App",
+	Layout:      func() config.Layout { return layout },
+	ShimCommand: []string{appBin, "mcp"},
+	StartHub:    startAppDaemon, // the app runs daemon.Run inside its own daemon
 }))
-go daemon.Run(ctx, daemon.Options{Layout: config.ButlerLayout(butlerRoot), Version: version})
+go daemon.Run(ctx, daemon.Options{Layout: layout, Version: version, AppName: "My App", Command: "myapp mcp"})
 ```
 
 `client` talks to a running hub, `protocol` holds the report types, `skills` is the skills manager, `agents` reads and changes agents' MCP servers, and `oauth` signs in to remote servers. `cli.Options` and `daemon.Options` take `Tokens` (where sign-ins are kept) and `OAuthClientURL`.
