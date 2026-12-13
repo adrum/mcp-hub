@@ -156,7 +156,7 @@ func (a fileAgent) edit(change func(*object) error) error {
 		return err
 	}
 	if hasComments(raw) {
-		return fmt.Errorf("%s has comments, which MCP Hub would lose by rewriting it; make this change in %s", config.Tilde(path), a.f.name)
+		return fmt.Errorf("%s has comments, which %s would lose by rewriting it; make this change in %s", config.Tilde(path), AppName, a.f.name)
 	}
 	doc, err := parseObject(raw)
 	if err != nil {
@@ -373,7 +373,7 @@ var (
 		apps:       []string{"/Applications/Claude.app", filepath.Join(config.Home(), "Applications", "Claude.app")},
 		file:       func() string { return appSupport("Claude", "claude_desktop_config.json") },
 		key:        "mcpServers",
-		remoteHint: "add remote servers in Claude Desktop under Settings › Connectors, or move them to MCP Hub",
+		remoteHint: "add remote servers in Claude Desktop under Settings › Connectors, or move them to the hub",
 	}}
 	cursor = fileAgent{fileFormat{
 		id: Cursor, name: "Cursor",

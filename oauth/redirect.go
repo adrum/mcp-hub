@@ -47,26 +47,28 @@ type loopback struct {
 	ln   net.Listener
 	srv  *http.Server
 	port int
+	app  string
 	got  chan url.Values
 	once sync.Once
 }
 
-// newLoopback listens on port (any free one when it's 0 or taken).
-func newLoopback(port int) (*loopback, error) {
+// newLoopback listens on port (any free one when it's 0 or taken); app
+// names the app on the page the browser lands on.
+func newLoopback(port int, app string) (*loopback, error) {
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
 		if ln, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
 			return nil, err
 		}
 	}
-	l := &loopback{ln: ln, port: ln.Addr().(*net.TCPAddr).Port, got: make(chan url.Values, 1)}
+	l := &loopback{ln: ln, port: ln.Addr().(*net.TCPAddr).Port, app: app, got: make(chan url.Values, 1)}
 	l.srv = &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/callback" {
 			http.NotFound(w, r)
 			return
 		}
 		v := r.URL.Query()
-		msg := "Signed in. You can close this tab and go back to MCP Hub."
+		msg := "Signed in. You can close this tab and go back to " + l.app + "."
 		if e := v.Get("error"); e != "" {
 			msg = "The sign-in was refused: " + e + " " + v.Get("error_description")
 		}

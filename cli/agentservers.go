@@ -48,12 +48,12 @@ func (a *app) agentReport(ag agents.Agent) (protocol.AgentServers, error) {
 		}
 		switch {
 		case s.IsHub:
-			s.Why = "this is MCP Hub"
+			s.Why = "this is " + a.AppName
 		case s.Transport != "stdio" && s.Transport != "http":
 			s.Why = "the hub connects to remote servers over Streamable HTTP, not " + s.Transport
 		case s.Transport == "http":
 			s.Shareable = true
-			s.Caution = "If it needs a sign-in (OAuth), sign the hub in to it once after moving: Sign In in MCP Hub, or `mcp-hub servers login`."
+			s.Caution = fmt.Sprintf("If it needs a sign-in (OAuth), sign the hub in to it once after moving: Sign In in %s, or `%s servers login %s`.", a.AppName, a.command(), s.Name)
 		default:
 			s.Why, s.Mode = unshareable(s)
 			s.Shareable = s.Why == ""
@@ -181,7 +181,7 @@ func (a *app) agentServersCmd() *cobra.Command {
 						note := ""
 						switch {
 						case s.IsHub:
-							note = "MCP Hub"
+							note = a.AppName
 						case s.SameAsHub:
 							note = "also in the hub (move to drop the duplicate)"
 						case s.InHub:
@@ -343,7 +343,7 @@ func (a *app) moveToAgent(ag agents.Agent, rep protocol.AgentServers, hs config.
 			continue
 		}
 		if s.IsHub {
-			return fmt.Errorf("%s already names MCP Hub itself in %s", hs.Name, ag.Name())
+			return fmt.Errorf("%s already names %s itself in %s", hs.Name, a.AppName, ag.Name())
 		}
 		if !config.SameLaunch(hs, asConfig(s)) {
 			return fmt.Errorf("%s already has a different server named %s; rename or remove one first", ag.Name(), hs.Name)
@@ -496,7 +496,7 @@ func (a *app) agentServerMoveCmd() *cobra.Command {
 			}
 			if moved > 0 && !rep.HubAdded {
 				if err := ag.Add(protocol.AgentServer{Name: a.ServerName, Transport: "stdio", Command: a.ShimCommand[0], Args: a.ShimCommand[1:]}); err != nil {
-					return fmt.Errorf("moved, but adding MCP Hub to %s failed: %w", ag.Name(), err)
+					return fmt.Errorf("moved, but adding %s to %s failed: %w", a.AppName, ag.Name(), err)
 				}
 			}
 			out := map[string]any{"results": results}

@@ -51,6 +51,10 @@ type Options struct {
 	LaunchAgent func() string
 	// SkillsHome is where installed skills live (default skills.DefaultHome).
 	SkillsHome *skills.Home
+	// AppName and Command name the app and its command in messages a user
+	// sees ("MCP Hub", "mcp-hub"); an embedding app sets its own.
+	AppName string
+	Command string
 	// BuiltinSkillFolders are folders of skills the embedding app ships
 	// (Butler.app's Resources/Skills): served like configured skill folders
 	// unless turned off, but not in the config file and not removable.

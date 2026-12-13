@@ -1,5 +1,6 @@
 // An app embedding mcp-hub, as Butler does, for the end-to-end tests: it
-// ships the skill folders named in EMBED_SKILL_FOLDERS (colon-separated).
+// ships the skill folders named in EMBED_SKILL_FOLDERS (colon-separated)
+// and calls itself EMBED_APP_NAME.
 package main
 
 import (
@@ -14,5 +15,5 @@ func main() {
 	if v := os.Getenv("EMBED_SKILL_FOLDERS"); v != "" {
 		folders = strings.Split(v, ":")
 	}
-	cli.Main(cli.Options{Version: "embedded", BuiltinSkillFolders: folders})
+	cli.Main(cli.Options{Version: "embedded", BuiltinSkillFolders: folders, AppName: os.Getenv("EMBED_APP_NAME")})
 }

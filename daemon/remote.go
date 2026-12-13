@@ -35,6 +35,8 @@ type remoteConn struct {
 	// force renews it unless it's no longer used. nil when the config sets
 	// the Authorization header itself.
 	auth func(force bool, used string) (string, error)
+	// loginHint says how to sign in, in the app's words.
+	loginHint string
 	// signedIn reports how the sign-in went: true on a request it allowed,
 	// false (with why) when the server wants one.
 	signedIn func(ok bool, why string)
@@ -64,6 +66,14 @@ func (s *Server) openRemote(gen uint64, spec config.Server) error {
 		c.auth = s.bearer
 		c.signedIn = s.setSignedIn
 	}
+	app, command := s.hub.opts.AppName, s.hub.opts.Command
+	if app == "" {
+		app = "MCP Hub"
+	}
+	if command == "" {
+		command = "mcp-hub"
+	}
+	c.loginHint = fmt.Sprintf("use Sign In in %s, or run `%s servers login %s`", app, command, s.Name)
 	s.mu.Lock()
 	if s.generation != gen || s.phase != phaseStarting {
 		s.mu.Unlock()
@@ -235,7 +245,7 @@ func (c *remoteConn) post(line []byte) {
 				why = aerr.Error()
 			}
 			c.signedIn(false, why)
-			fail(fmt.Sprintf("%s needs a sign-in (%s): run `mcp-hub servers login` for it, or use Sign In in MCP Hub", c.url, why))
+			fail(fmt.Sprintf("%s needs a sign-in (%s): %s", c.url, why, c.loginHint))
 			return
 		}
 	}

@@ -22,6 +22,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/adrum/mcp-hub/agents"
 	"github.com/adrum/mcp-hub/client"
 	"github.com/adrum/mcp-hub/config"
 	"github.com/adrum/mcp-hub/daemon"
@@ -70,6 +71,9 @@ type Options struct {
 	// OAuthClient is how `servers login` presents itself to authorization
 	// servers (oauth.DefaultClient, "MCP Hub", when its Name is empty).
 	OAuthClient oauth.ClientInfo
+	// AppName is the app's name in messages ("MCP Hub"); an embedding app
+	// sets its own (Butler).
+	AppName string
 	// BuiltinSkillFolders are folders of skills the embedding app ships,
 	// served over MCP unless turned off (see daemon.Options).
 	BuiltinSkillFolders []string
@@ -95,6 +99,10 @@ func (o *Options) defaults() {
 	if o.ServerName == "" {
 		o.ServerName = "mcp-hub"
 	}
+	if o.AppName == "" {
+		o.AppName = "MCP Hub"
+	}
+	agents.AppName = o.AppName
 
 	skills.UserAgent = "mcp-hub/" + o.Version
 	oauth.UserAgent = "mcp-hub/" + o.Version
@@ -135,6 +143,16 @@ type app struct {
 	Options
 	json bool
 	out  io.Writer
+	root *cobra.Command
+}
+
+// command is how users run this command tree: "mcp-hub", or the
+// embedding app's path to it ("butler ai").
+func (a *app) command() string {
+	if a.root != nil {
+		return a.root.CommandPath()
+	}
+	return a.Use
 }
 
 // NewCommand is mcp-hub's command tree.
@@ -164,6 +182,7 @@ func NewCommand(o Options) *cobra.Command {
 		root.AddCommand(a.installCmd(), a.uninstallCmd())
 	}
 	a.jsonErrors(root)
+	a.root = root
 	return root
 }
 
@@ -347,6 +366,7 @@ func (a *app) daemonOptions(idle, prime time.Duration) daemon.Options {
 	o.SkillsHome = &home
 	o.Tokens = a.Tokens
 	o.BuiltinSkillFolders = a.BuiltinSkillFolders
+	o.AppName, o.Command = a.AppName, a.command()
 	if a.LaunchAgentLabel != "" {
 		o.LaunchAgent = a.launchAgentState
 	}

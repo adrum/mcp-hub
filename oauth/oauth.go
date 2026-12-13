@@ -415,7 +415,7 @@ func Login(ctx context.Context, serverURL string, o LoginOptions) (*Token, error
 		if p := o.Previous; p != nil && p.Issuer == md.Issuer && o.ClientID == "" {
 			port = p.RedirectPort
 		}
-		lb, err := newLoopback(port)
+		lb, err := newLoopback(port, client.Name)
 		if err != nil {
 			return nil, err
 		}

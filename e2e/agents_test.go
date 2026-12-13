@@ -125,3 +125,24 @@ func TestAgentServersAreManagedAndMovedToTheHub(t *testing.T) {
 		t.Fatal("hub not in codex")
 	}
 }
+
+// Messages name the embedding app and its command, not MCP Hub's.
+func TestAgentMessagesUseTheEmbeddersName(t *testing.T) {
+	e := newEnv(t)
+	e.fakeAgents()
+	e.bin = embedBin
+	e.extra = []string{"EMBED_APP_NAME=Butler"}
+	b, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{
+		"docs":    map[string]any{"type": "http", "url": "https://example.com/mcp"},
+		"mcp-hub": map[string]any{"type": "stdio", "command": embedBin},
+	}})
+	os.WriteFile(filepath.Join(e.userHome(), ".claude.json"), b, 0o644)
+	got := agentServers(e, "claude-code")
+	caution, _ := got["docs"]["caution"].(string)
+	if !strings.Contains(caution, "Sign In in Butler") || !strings.Contains(caution, "servers login docs") || strings.Contains(caution, "MCP Hub") {
+		t.Fatalf("caution: %q", caution)
+	}
+	if got["mcp-hub"]["why"] != "this is Butler" {
+		t.Fatalf("why: %v", got["mcp-hub"])
+	}
+}
