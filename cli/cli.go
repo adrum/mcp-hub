@@ -77,6 +77,9 @@ type Options struct {
 	// HTTPSocket is where the hub serves MCP over HTTP when enabled (see
 	// daemon.Options).
 	HTTPSocket string
+	// HTTPAddr is a TCP address to serve MCP over HTTP on as well (see
+	// daemon.Options).
+	HTTPAddr string
 	// BuiltinsFunc gives built-in servers that change while the hub runs
 	// (see daemon.Options).
 	BuiltinsFunc func() []config.Server
@@ -373,7 +376,7 @@ func (a *app) daemonOptions(idle, prime time.Duration) daemon.Options {
 	o.Tokens = a.Tokens
 	o.BuiltinSkillFolders = a.BuiltinSkillFolders
 	o.BuiltinsFunc = a.BuiltinsFunc
-	o.HTTPSocket = a.HTTPSocket
+	o.HTTPSocket, o.HTTPAddr = a.HTTPSocket, a.HTTPAddr
 	o.AppName, o.Command = a.AppName, a.command()
 	if a.LaunchAgentLabel != "" {
 		o.LaunchAgent = a.launchAgentState

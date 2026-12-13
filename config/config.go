@@ -380,9 +380,7 @@ func Parse(text []byte) (*Config, error) {
 	if m, ok := doc.(map[string]any); ok {
 		c.SkillFolders, c.DisabledSkills = skillsSection(m, &c.Skipped)
 		if hc, ok := m["http"].(map[string]any); ok {
-			c.HTTP.Enabled, _ = hc["enabled"].(bool)
-			c.HTTP.Addr, _ = hc["addr"].(string)
-			c.HTTP.Public, _ = hc["public"].(bool)
+			c.HTTP = readHTTP(hc)
 		}
 		if sk, ok := m["skills"].(map[string]any); ok {
 			c.SkillsStore, _ = sk["store"].(string)

@@ -14,13 +14,26 @@ import (
 )
 
 // HTTPConfig is the "http" section: whether the hub also serves MCP over
-// Streamable HTTP, and where. It always listens on a unix socket (the
-// layout's, or the embedding app's); Addr adds a TCP address, which must be
-// a loopback one unless Public says otherwise.
+// Streamable HTTP, and where: a unix socket (the layout's, or the embedding
+// app's), a TCP address (a loopback one unless Public says otherwise), or
+// both. NoSocket leaves the socket out, so TCP is the only way in.
 type HTTPConfig struct {
-	Enabled bool   `json:"enabled"`
-	Addr    string `json:"addr,omitempty"`
-	Public  bool   `json:"public,omitempty"`
+	Enabled  bool   `json:"enabled"`
+	Addr     string `json:"addr,omitempty"`
+	Public   bool   `json:"public,omitempty"`
+	NoSocket bool   `json:"noSocket,omitempty"`
+}
+
+// readHTTP reads the "http" section of a config document.
+func readHTTP(m map[string]any) HTTPConfig {
+	var h HTTPConfig
+	h.Enabled, _ = m["enabled"].(bool)
+	h.Addr, _ = m["addr"].(string)
+	h.Public, _ = m["public"].(bool)
+	if s, ok := m["socket"].(bool); ok {
+		h.NoSocket = !s
+	}
+	return h
 }
 
 // CheckHTTPAddr refuses an address that isn't loopback, unless public.
@@ -46,13 +59,14 @@ func SetHTTP(path string, change func(h *HTTPConfig)) error {
 	return Edit(path, func(d *Doc) error {
 		var h HTTPConfig
 		if m, ok := d.m["http"].(map[string]any); ok {
-			h.Enabled, _ = m["enabled"].(bool)
-			h.Addr, _ = m["addr"].(string)
-			h.Public, _ = m["public"].(bool)
+			h = readHTTP(m)
 		}
 		change(&h)
 		if err := CheckHTTPAddr(h.Addr, h.Public); err != nil {
 			return err
+		}
+		if h.NoSocket && h.Addr == "" && h.Enabled {
+			return errors.New("without the socket it needs a TCP address or port to listen on")
 		}
 		v := map[string]any{"enabled": h.Enabled}
 		if h.Addr != "" {
@@ -60,6 +74,9 @@ func SetHTTP(path string, change func(h *HTTPConfig)) error {
 		}
 		if h.Public {
 			v["public"] = true
+		}
+		if h.NoSocket {
+			v["socket"] = false
 		}
 		d.m["http"] = v
 		return nil

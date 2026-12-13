@@ -16,7 +16,7 @@ import (
 type httpReport struct {
 	Enabled bool     `json:"enabled"`
 	Serving bool     `json:"serving"`
-	Socket  string   `json:"socket"`
+	Socket  string   `json:"socket,omitempty"`
 	Addr    string   `json:"addr,omitempty"`
 	Public  bool     `json:"public,omitempty"`
 	Tokens  []string `json:"tokens"`
@@ -44,7 +44,13 @@ func (a *app) httpReport() (httpReport, error) {
 	if err != nil {
 		return httpReport{}, err
 	}
-	rep := httpReport{Enabled: cfg.HTTP.Enabled, Socket: a.httpSocket(), Addr: cfg.HTTP.Addr, Public: cfg.HTTP.Public, Tokens: tok.Names()}
+	rep := httpReport{Enabled: cfg.HTTP.Enabled, Addr: cfg.HTTP.Addr, Public: cfg.HTTP.Public, Tokens: tok.Names()}
+	if !cfg.HTTP.NoSocket {
+		rep.Socket = a.httpSocket()
+	}
+	if rep.Addr == "" {
+		rep.Addr = a.HTTPAddr
+	}
 	if c, err := a.dial(); err == nil {
 		if st, err := c.Status(); err == nil && st.HTTP != nil {
 			rep.Serving, rep.Sessions = st.HTTP.Serving, st.HTTP.Sessions
@@ -66,7 +72,10 @@ func (a *app) printHTTP(rep httpReport) error {
 				state = fmt.Sprintf("serving, %d sessions", rep.Sessions)
 			}
 		}
-		fmt.Fprintf(w, "MCP over HTTP: %s\nsocket: %s\n", state, rep.Socket)
+		fmt.Fprintf(w, "MCP over HTTP: %s\n", state)
+		if rep.Socket != "" {
+			fmt.Fprintf(w, "socket: %s\n", rep.Socket)
+		}
 		if rep.Addr != "" {
 			fmt.Fprintf(w, "address: %s\n", rep.Addr)
 		}
@@ -116,19 +125,38 @@ func (a *app) httpCmd() *cobra.Command {
 	}
 	status := &cobra.Command{Use: "status", Short: "Show whether it's on, where, and the token names", Args: cobra.NoArgs, RunE: cmd.RunE}
 	var addr string
-	public := false
+	public, socket := false, true
+	port := 0
 	enable := &cobra.Command{
-		Use:   "enable [--addr HOST:PORT] [--public]",
+		Use:   "enable [--port N | --addr HOST:PORT] [--socket=false] [--public]",
 		Short: "Serve MCP over HTTP (making the default token if there's none)",
-		Args:  cobra.NoArgs,
+		Long: "Serve MCP over HTTP on the unix socket, a TCP port, or both: --port N listens on\n" +
+			"127.0.0.1:N (--addr for another address, loopback unless --public), and\n" +
+			"--socket=false leaves the socket out.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("port") && cmd.Flags().Changed("addr") {
+				return errors.New("give --port or --addr, not both")
+			}
+			if cmd.Flags().Changed("port") && (port < 0 || port > 65535) {
+				return fmt.Errorf("%d isn't a port", port)
+			}
 			if err := config.SetHTTP(a.layout().ConfigFile, func(h *config.HTTPConfig) {
 				h.Enabled = true
 				if cmd.Flags().Changed("addr") {
 					h.Addr = addr
 				}
+				if cmd.Flags().Changed("port") {
+					h.Addr = ""
+					if port > 0 {
+						h.Addr = fmt.Sprintf("127.0.0.1:%d", port)
+					}
+				}
 				if cmd.Flags().Changed("public") {
 					h.Public = public
+				}
+				if cmd.Flags().Changed("socket") {
+					h.NoSocket = !socket
 				}
 			}); err != nil {
 				return err
@@ -146,8 +174,10 @@ func (a *app) httpCmd() *cobra.Command {
 			return a.printHTTP(rep)
 		},
 	}
-	enable.Flags().StringVar(&addr, "addr", "", "also listen on this TCP address (\"\" for the socket only)")
+	enable.Flags().IntVar(&port, "port", 0, "listen on this TCP port on 127.0.0.1 (0 for none)")
+	enable.Flags().StringVar(&addr, "addr", "", "listen on this TCP address (\"\" for none)")
 	enable.Flags().BoolVar(&public, "public", false, "allow an address that isn't loopback")
+	enable.Flags().BoolVar(&socket, "socket", true, "listen on the unix socket (--socket=false for TCP only)")
 	disable := &cobra.Command{
 		Use: "disable", Short: "Stop serving MCP over HTTP (tokens are kept)", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {

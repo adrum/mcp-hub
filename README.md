@@ -21,7 +21,7 @@ mcp-hub CLI, the Mac app, Butler ──┘                                     (
 
 ## Over HTTP
 
-Off by default. `http enable` serves the hub to MCP clients over Streamable HTTP on a unix socket beside the hub's (`Run/http.sock`, or the embedding app's `daemon.Options.HTTPSocket`) and, with `--addr`, a TCP address, which must be loopback unless `--public`. Every request needs a bearer token: `http token` prints the default one (`--rotate` replaces it), and `http token add|remove NAME` gives a separate one to, say, a VM; the log records which token opened each session. Tokens are in `Config/http-tokens.json` (0600). Each HTTP session is a hub session, with its project folder from the `Mcp-Project-Dir` header or `?cwd=`. Anyone with a token can use every tool the hub serves.
+Off by default. `http enable` serves the hub to MCP clients over Streamable HTTP on a unix socket beside the hub's (`Run/http.sock`, or the embedding app's `daemon.Options.HTTPSocket`), a TCP port (`--port N` for 127.0.0.1:N, or `--addr`, which must be loopback unless `--public`; `daemon.Options.HTTPAddr` when embedded), or both; `--socket=false` serves over TCP only. Every request needs a bearer token: `http token` prints the default one (`--rotate` replaces it), and `http token add|remove NAME` gives a separate one to, say, a VM; the log records which token opened each session. Tokens are in `Config/http-tokens.json` (0600). Each HTTP session is a hub session, with its project folder from the `Mcp-Project-Dir` header or `?cwd=`. Anyone with a token can use every tool the hub serves.
 
 ## Protocol
 
@@ -70,7 +70,7 @@ mcp-hub start | stop       run the hub in the background, or stop it
 mcp-hub install | uninstall  run the hub as a LaunchAgent (<BUNDLE_ID>.daemon)
 mcp-hub config             where things live; config client-metadata URL prints the OAuth client document
 mcp-hub daemon             run the hub in the foreground (--take-over replaces a running hub)
-mcp-hub http               serve the hub over Streamable HTTP too: http enable [--addr] [--public], disable, token
+mcp-hub http               serve the hub over Streamable HTTP too: http enable [--port N] [--socket=false] [--public], disable, token
 ```
 
 `AGENT` is `claude-code`, `codex`, `claude-desktop`, `cursor` or `vscode`. Claude Code and Codex are changed through their own CLIs; Claude Desktop, Cursor and VS Code through their JSON config files (only the servers, keeping everything else; a VS Code file with comments isn't rewritten). Each agent's config is backed up first, in `Data/backups/`.

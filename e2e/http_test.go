@@ -200,6 +200,22 @@ func TestHTTPServing(t *testing.T) {
 		t.Fatalf("the rotated token still works: HTTP %d", res.StatusCode)
 	}
 
+	// TCP only: a port, and the socket turned off.
+	if r := e.cli("http", "enable", "--port", "0", "--socket=false"); r["error"] == nil {
+		t.Fatalf("enabled with nothing to listen on: %v", r)
+	}
+	port := addr[strings.LastIndex(addr, ":")+1:]
+	r = e.cli("http", "enable", "--port", port, "--socket=false")
+	if r["exitError"] != nil || r["socket"] != nil || r["addr"] != "127.0.0.1:"+port {
+		t.Fatal(r)
+	}
+	waitFor(t, "the socket to go", func() bool { _, err := os.Stat(sock); return err != nil })
+	tcp := &httpMCP{t: t, c: h.c, url: h.url, token: e.cli("http", "token")["token"].(string)}
+	waitFor(t, "TCP to answer", func() bool {
+		_, res := tcp.post(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": modernMeta(nil)})
+		return res.StatusCode == http.StatusOK
+	})
+
 	if r := e.cli("http", "disable"); r["exitError"] != nil {
 		t.Fatal(r)
 	}

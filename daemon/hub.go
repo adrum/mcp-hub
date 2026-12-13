@@ -72,6 +72,10 @@ type Options struct {
 	// HTTPSocket is where the hub serves MCP over HTTP when the config's
 	// http section enables it (default: http.sock beside the hub's socket).
 	HTTPSocket string
+	// HTTPAddr, when set, is a TCP address to serve on as well (or, with
+	// the config's socket turned off, instead); like the config's address,
+	// it must be loopback unless the config says public.
+	HTTPAddr string
 	// OnStart, when set, gets the running hub (for ReloadBuiltins).
 	OnStart func(*Hub)
 	// Tokens keeps remote servers' OAuth sign-ins (default: the Keychain on

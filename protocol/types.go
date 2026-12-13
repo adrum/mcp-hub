@@ -64,7 +64,7 @@ type ServersRefreshed struct {
 // HTTPStatus is the hub serving MCP over HTTP.
 type HTTPStatus struct {
 	Serving  bool   `json:"serving"`
-	Socket   string `json:"socket"`
+	Socket   string `json:"socket,omitempty"`
 	Addr     string `json:"addr,omitempty"`
 	Public   bool   `json:"public,omitempty"`
 	Sessions int    `json:"sessions"`

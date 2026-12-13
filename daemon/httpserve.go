@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -141,26 +142,46 @@ func (h *Hub) listenHTTP(cfg config.HTTPConfig) (*httpFront, error) {
 	}
 	f := &httpFront{hub: h, conf: cfg, stop: make(chan struct{}), sessions: map[string]*httpSession{}, stateless: map[string]*httpSession{},
 		tokensAt: config.TokensFile(h.opts.Layout.ConfigFile)}
-	sock := h.opts.httpSocket()
-	if err := PrepareDir(filepath.Dir(sock)); err != nil {
+	var where []string
+	fail := func(err error) (*httpFront, error) {
+		for _, l := range f.lns {
+			l.Close()
+		}
 		return nil, err
 	}
-	os.Remove(sock)
-	ln, err := net.Listen("unix", sock)
-	if err != nil {
-		return nil, fmt.Errorf("can't listen on %s: %w", sock, err)
-	}
-	os.Chmod(sock, 0o600)
-	f.lns = append(f.lns, ln)
-	where := []string{sock}
-	if cfg.Addr != "" {
-		tl, err := net.Listen("tcp", cfg.Addr)
+	if !cfg.NoSocket {
+		sock := h.opts.httpSocket()
+		if err := PrepareDir(filepath.Dir(sock)); err != nil {
+			return nil, err
+		}
+		os.Remove(sock)
+		ln, err := net.Listen("unix", sock)
 		if err != nil {
-			ln.Close()
-			return nil, fmt.Errorf("can't listen on %s: %w", cfg.Addr, err)
+			return nil, fmt.Errorf("can't listen on %s: %w", sock, err)
+		}
+		os.Chmod(sock, 0o600)
+		f.lns = append(f.lns, ln)
+		where = append(where, sock)
+	}
+	addrs := []string{}
+	for _, a := range []string{cfg.Addr, h.opts.HTTPAddr} {
+		if a != "" && !slices.Contains(addrs, a) {
+			addrs = append(addrs, a)
+		}
+	}
+	for _, a := range addrs {
+		if err := config.CheckHTTPAddr(a, cfg.Public); err != nil {
+			return fail(err)
+		}
+		tl, err := net.Listen("tcp", a)
+		if err != nil {
+			return fail(fmt.Errorf("can't listen on %s: %w", a, err))
 		}
 		f.lns = append(f.lns, tl)
-		where = append(where, cfg.Addr)
+		where = append(where, tl.Addr().String())
+	}
+	if len(f.lns) == 0 {
+		return nil, errors.New("there's nothing to listen on: the socket is off and there's no TCP address")
 	}
 	f.srv = &http.Server{Handler: http.HandlerFunc(f.serve), ReadHeaderTimeout: 10 * time.Second}
 	for _, l := range f.lns {
@@ -187,7 +208,9 @@ func (f *httpFront) close() {
 	for _, hs := range all {
 		f.hub.endSession(hs.s)
 	}
-	os.Remove(f.hub.opts.httpSocket())
+	if !f.conf.NoSocket {
+		os.Remove(f.hub.opts.httpSocket())
+	}
 	logf("mcp-hub: stopped serving MCP over HTTP")
 }
 
@@ -516,5 +539,12 @@ func (h *Hub) httpStatus() *protocol.HTTPStatus {
 	f.mu.Lock()
 	n := len(f.sessions) + len(f.stateless)
 	f.mu.Unlock()
-	return &protocol.HTTPStatus{Serving: true, Socket: h.opts.httpSocket(), Addr: f.conf.Addr, Public: f.conf.Public, Sessions: n}
+	st := &protocol.HTTPStatus{Serving: true, Addr: f.conf.Addr, Public: f.conf.Public, Sessions: n}
+	if !f.conf.NoSocket {
+		st.Socket = h.opts.httpSocket()
+	}
+	if st.Addr == "" {
+		st.Addr = h.opts.HTTPAddr
+	}
+	return st
 }
