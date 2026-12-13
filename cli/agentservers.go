@@ -50,10 +50,10 @@ func (a *app) agentReport(ag agents.Agent) (protocol.AgentServers, error) {
 		case s.IsHub:
 			s.Why = "this is " + a.AppName
 		case s.Transport != "stdio" && s.Transport != "http":
-			s.Why = "the hub connects to remote servers over Streamable HTTP, not " + s.Transport
+			s.Why = a.AppName + " connects to remote servers over Streamable HTTP, not " + s.Transport
 		case s.Transport == "http":
 			s.Shareable = true
-			s.Caution = fmt.Sprintf("If it needs a sign-in (OAuth), sign the hub in to it once after moving: Sign In in %s, or `%s servers login %s`.", a.AppName, a.command(), s.Name)
+			s.Caution = fmt.Sprintf("If it needs a sign-in (OAuth), sign %s in to it once after moving: Sign In in %s, or `%s servers login %s`.", a.AppName, a.AppName, a.command(), s.Name)
 		default:
 			s.Why, s.Mode = unshareable(s)
 			s.Shareable = s.Why == ""
@@ -62,9 +62,9 @@ func (a *app) agentReport(ag agents.Agent) (protocol.AgentServers, error) {
 			}
 			switch s.Mode {
 			case config.ModePerSession:
-				s.Caution = "The hub runs one for each session, since it keeps state for whoever uses it."
+				s.Caution = a.AppName + " runs one for each session, since it keeps state for whoever uses it."
 			case config.ModePerProject:
-				s.Caution = "The hub runs one for each project folder, since it works on the folder a session runs in."
+				s.Caution = a.AppName + " runs one for each project folder, since it works on the folder a session runs in."
 			}
 		}
 		rep.Servers = append(rep.Servers, s)
@@ -309,7 +309,7 @@ func (a *app) moveToHub(ag agents.Agent, s protocol.AgentServer) error {
 		return fmt.Errorf("%s stays in %s: %s", s.Name, ag.Name(), s.Why)
 	}
 	if s.InHub && !s.SameAsHub {
-		return fmt.Errorf("the hub already has a different server named %s; rename or remove one first", s.Name)
+		return fmt.Errorf("%s already has a different server named %s; rename or remove one first", a.AppName, s.Name)
 	}
 	if !s.InHub {
 		hs := asConfig(s)
@@ -409,7 +409,7 @@ func (a *app) serverMoveCmd() *cobra.Command {
 					r.Status = "copied"
 				}
 				if hs, ok := cfg.Server(name); !ok {
-					r.Status, r.Error = "failed", "the hub has no server named "+name
+					r.Status, r.Error = "failed", a.AppName+" has no server named "+name
 				} else if err := a.moveToAgent(ag, rep, hs, keep); err != nil {
 					r.Status, r.Error = "failed", err.Error()
 				}
