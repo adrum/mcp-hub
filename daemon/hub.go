@@ -69,6 +69,10 @@ type Options struct {
 	// every config load and by ReloadBuiltins; servers it adds or drops
 	// start or stop, and sessions stay connected.
 	BuiltinsFunc func() []config.Server
+	// LogToFile makes Run append the hub's log lines to Layout.LogFile, the
+	// file status and config point at, instead of this process's stderr
+	// (where an embedding app's own log would get them).
+	LogToFile bool
 	// HTTPSocket is where the hub serves MCP over HTTP when the config's
 	// http section enables it (default: http.sock beside the hub's socket).
 	HTTPSocket string
@@ -190,6 +194,18 @@ func PrepareDir(dir string) error {
 func Run(ctx context.Context, opts Options) error {
 	if opts.AppName != "" {
 		config.AppName, skills.AppName = opts.AppName, opts.AppName
+		SetLogName(opts.AppName)
+	}
+	if opts.LogToFile && opts.Layout.LogFile != "" {
+		if err := os.MkdirAll(filepath.Dir(opts.Layout.LogFile), 0o700); err != nil {
+			return fmt.Errorf("can't create %s: %w", filepath.Dir(opts.Layout.LogFile), err)
+		}
+		f, err := os.OpenFile(opts.Layout.LogFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return fmt.Errorf("can't open %s: %w", opts.Layout.LogFile, err)
+		}
+		prev := SetLogOutput(f)
+		defer func() { SetLogOutput(prev); f.Close() }()
 	}
 	if opts.PrimeWait == 0 {
 		opts.PrimeWait = 20 * time.Second
@@ -934,7 +950,8 @@ func LocalSkillsReport(cfg *config.Config, l config.Layout, home skills.Home) pr
 	for _, d := range cfg.AllSkillFolders() {
 		dirs = append(dirs, config.Expand(d, l.BaseDir()))
 	}
-	SetLogOutput(discard{})
+	prev := SetLogOutput(discard{})
+	defer SetLogOutput(prev)
 	ls := scanSkills(dirs)
 	for _, n := range ls.Order {
 		rep.Skills = append(rep.Skills, markBuiltin(localSkillInfo(ls.Skills[n], !cfg.SkillDisabled(n)), cfg, ls.Skills[n].Root, l.BaseDir()))

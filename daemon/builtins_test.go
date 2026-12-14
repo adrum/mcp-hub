@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -58,4 +59,34 @@ func TestReloadBuiltinsInProcess(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+// LogToFile sends the hub's lines, named for the app, to Layout.LogFile.
+func TestLogToFile(t *testing.T) {
+	root, err := os.MkdirTemp("/tmp", "mh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(root)
+	l := testLayout(root)
+	ctx, cancel := context.WithCancel(context.Background())
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, Options{Layout: l, LogToFile: true, AppName: "Some App", PrimeWait: time.Millisecond, OnStart: func(*Hub) { close(started) }})
+	}()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatal(err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the hub didn't start")
+	}
+	cancel()
+	<-done
+	b, err := os.ReadFile(l.LogFile)
+	if err != nil || !strings.Contains(string(b), "Some App: ") || !strings.Contains(string(b), "listening on") {
+		t.Fatalf("log: %v %s", err, b)
+	}
+	SetLogName("mcp-hub")
 }
