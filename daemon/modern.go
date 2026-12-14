@@ -3,7 +3,9 @@ package daemon
 import (
 	"errors"
 	"fmt"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,7 +33,10 @@ const (
 	metaServerInfo  = "io.modelcontextprotocol/serverInfo"
 	metaSubID       = "io.modelcontextprotocol/subscriptionId"
 	errUnsupportedV = -32022
-	probeTimeout    = 5 * time.Second
+	// probeTimeout: a server that relays to a remote service can take a
+	// while to answer the first request; a legacy one usually refuses
+	// server/discover at once.
+	defaultProbeTimeout = 15 * time.Second
 )
 
 // clientCapabilities is what the hub declares to this server: an instance
@@ -43,6 +48,15 @@ func (s *Server) clientCapabilities() map[string]any {
 	}
 	return c
 }
+
+// probeTimeout is how long server/discover may take
+// (MCP_HUB_PROBE_TIMEOUT_MS overrides it, for tests).
+var probeTimeout = func() time.Duration {
+	if ms, err := strconv.Atoi(os.Getenv("MCP_HUB_PROBE_TIMEOUT_MS")); err == nil && ms > 0 {
+		return time.Duration(ms) * time.Millisecond
+	}
+	return defaultProbeTimeout
+}()
 
 // hubClientCapabilities is what the hub declares to servers, either era.
 func hubClientCapabilities() map[string]any {
@@ -117,8 +131,61 @@ func (s *Server) worthRetrying() bool {
 // modern, nil when it's legacy (any other error, or no answer), and an
 // error when it can't be used (it exited, or speaks only versions the hub
 // doesn't).
-func (s *Server) probe(gen uint64) (map[string]any, error) {
-	r, err := s.request(gen, "server/discover", s.stamp(map[string]any{}), probeTimeout)
+//
+// When the server doesn't answer in time, late gives its answer if one
+// has come since (nil otherwise): a modern server that was only slow has
+// then taken server/discover as its start, and refuses the initialize the
+// hub falls back to.
+func (s *Server) probe(gen uint64) (d map[string]any, late func() map[string]any, err error) {
+	ch := make(chan rpcResult, 1)
+	s.mu.Lock()
+	if s.live != gen {
+		s.mu.Unlock()
+		return nil, nil, errors.New(s.Name + " isn't running")
+	}
+	id := s.nextID
+	s.nextID++
+	s.pending[id] = &pending{internal: ch}
+	s.mu.Unlock()
+	forget := func() {
+		s.mu.Lock()
+		delete(s.pending, id)
+		s.mu.Unlock()
+	}
+	if err := s.send(gen, protocol.Request(id, "server/discover", s.stamp(map[string]any{}))); err != nil {
+		forget()
+		return nil, nil, err
+	}
+	modern := func(r rpcResult) (map[string]any, error) {
+		if r.err != nil {
+			if r.err.Code == errUnsupportedV {
+				return nil, fmt.Errorf("it speaks only MCP versions %s doesn't (%s)", s.hub.opts.appName(), r.err.Message)
+			}
+			return nil, nil
+		}
+		versions, _ := r.result["supportedVersions"].([]any)
+		if !slices.Contains(versions, any(ModernVersion)) {
+			return nil, nil
+		}
+		return r.result, nil
+	}
+	t := time.NewTimer(probeTimeout)
+	defer t.Stop()
+	select {
+	case r := <-ch:
+		s.mu.Lock()
+		died := s.live != gen
+		if died {
+			s.probeKilled = true
+		}
+		s.mu.Unlock()
+		if died {
+			return nil, nil, errProbeExit
+		}
+		d, err := modern(r)
+		return d, nil, err
+	case <-t.C:
+	}
 	s.mu.Lock()
 	died := s.live != gen
 	if died {
@@ -126,19 +193,21 @@ func (s *Server) probe(gen uint64) (map[string]any, error) {
 	}
 	s.mu.Unlock()
 	if died {
-		return nil, errProbeExit
+		forget()
+		return nil, nil, errProbeExit
 	}
-	if err != nil {
-		if err.Code == errUnsupportedV {
-			return nil, fmt.Errorf("it speaks only MCP versions %s doesn't (%s)", s.hub.opts.appName(), err.Message)
+	logf("[%s] didn't answer server/discover within %d s; trying initialize", s.Name, int(probeTimeout.Seconds()))
+	late = func() map[string]any {
+		defer forget()
+		select {
+		case r := <-ch:
+			d, _ := modern(r)
+			return d
+		default:
+			return nil
 		}
-		return nil, nil
 	}
-	versions, _ := r["supportedVersions"].([]any)
-	if !slices.Contains(versions, any(ModernVersion)) {
-		return nil, nil
-	}
-	return r, nil
+	return nil, late, nil
 }
 
 // initFromDiscover shapes a DiscoverResult like an initialize result, so

@@ -72,17 +72,20 @@ type fake struct {
 	tasksOn  bool
 	modern   bool
 	exitDisc bool
-	listenID any
-	listenF  map[string]any
-	claim    bool
-	nextTask int
-	taskMap  map[string]*fakeTask
-	uiOn     bool
-	extraRes []string
-	subs     map[string]bool
-	dynamic  []string
-	prefix   string
-	page     int
+	// discoverDelay holds up the reply to server/discover (and so every
+	// message after it, as a busy relay would) for this many ms.
+	discoverDelay int
+	listenID      any
+	listenF       map[string]any
+	claim         bool
+	nextTask      int
+	taskMap       map[string]*fakeTask
+	uiOn          bool
+	extraRes      []string
+	subs          map[string]bool
+	dynamic       []string
+	prefix        string
+	page          int
 
 	mu      sync.Mutex
 	out     *bufio.Writer
@@ -246,6 +249,7 @@ func main() {
 	tasks := flag.Bool("tasks", false, "")
 	modern := flag.Bool("modern", false, "")
 	exitDisc := flag.Bool("exit-on-discover", false, "")
+	discoverDelay := flag.Int("discover-delay", 0, "")
 	claim := flag.Bool("claim-task-support", false, "")
 	spawnLog := flag.String("spawn-log", "", "")
 	flag.Parse()
@@ -259,7 +263,7 @@ func main() {
 	f := &fake{name: *name, prefix: *prefix, page: *page, out: bufio.NewWriter(os.Stdout), tools: list(*tools), asks: map[string]chan map[string]any{}}
 	f.extras, f.subs, f.apps = *extras, map[string]bool{}, *apps
 	f.tasksOn, f.taskMap, f.claim = *tasks, map[string]*fakeTask{}, *claim
-	f.modern, f.exitDisc = *modern, *exitDisc
+	f.modern, f.exitDisc, f.discoverDelay = *modern, *exitDisc, *discoverDelay
 	if f.extras {
 		f.extraRes = []string{"fake://" + *name + "/readme"}
 	}
@@ -616,6 +620,7 @@ func (f *fake) handleModern(id any, method string, params map[string]any, instru
 	case "initialize":
 		fail(-32601, "method not found")
 	case "server/discover":
+		time.Sleep(time.Duration(f.discoverDelay) * time.Millisecond)
 		caps := map[string]any{"tools": map[string]any{"listChanged": true}, "resources": map[string]any{"listChanged": true}}
 		f.send(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{
 			"resultType": "complete", "supportedVersions": []any{"2026-07-28"}, "capabilities": caps,

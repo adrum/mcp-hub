@@ -343,12 +343,14 @@ func (s *Server) start(gen uint64) error {
 	// A modern (2026-07-28) server answers server/discover and needs no
 	// handshake; an older one gets initialize.
 	var init map[string]any
+	var late func() map[string]any
 	s.modern.Store(false)
 	if !s.knownLegacy() {
-		d, err := s.probe(gen)
+		d, l, err := s.probe(gen)
 		if err != nil {
 			return err
 		}
+		late = l
 		if d != nil {
 			init = initFromDiscover(d)
 			s.modern.Store(true)
@@ -365,11 +367,22 @@ func (s *Server) start(gen uint64) error {
 			"capabilities": s.clientCapabilities(),
 			"clientInfo":   s.clientInfo(),
 		}, startTimeout)
-		if rerr != nil {
-			return errors.New(rerr.Message)
+		var lateDiscover map[string]any
+		if late != nil {
+			lateDiscover = late()
 		}
-		if err := s.send(gen, protocol.Notification("notifications/initialized", map[string]any{})); err != nil {
-			return err
+		switch {
+		case rerr != nil && lateDiscover != nil:
+			// Only slow: it took server/discover as its start.
+			logf("[%s] answered server/discover late; using MCP %s", s.Name, ModernVersion)
+			init = initFromDiscover(lateDiscover)
+			s.modern.Store(true)
+		case rerr != nil:
+			return errors.New(rerr.Message)
+		default:
+			if err := s.send(gen, protocol.Notification("notifications/initialized", map[string]any{})); err != nil {
+				return err
+			}
 		}
 	}
 	tools, rerr := s.pages(gen, "tools/list", "tools", nil, startTimeout)
@@ -1299,7 +1312,13 @@ func (s *Server) stop(reason string, wait bool) {
 // idleCheck stops the child if it has been idle for its timeout.
 func (s *Server) idleCheck() {
 	s.mu.Lock()
-	idle := time.Duration(s.spec.IdleTimeoutSecs) * time.Second
+	secs := s.spec.IdleTimeoutSecs
+	if secs <= 0 {
+		// Unset (as for an embedding app's built-ins): the default, as the
+		// config file has it.
+		secs = config.DefaultIdleSecs
+	}
+	idle := time.Duration(secs) * time.Second
 	busy := false
 	for _, p := range s.pending {
 		if !p.listen {

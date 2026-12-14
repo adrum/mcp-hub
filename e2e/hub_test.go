@@ -503,6 +503,14 @@ func TestDynamicBuiltinServers(t *testing.T) {
 	if got := text(t, s.call("rev_echo", map[string]any{"text": "hi"})); got != "hi" {
 		t.Fatal(got)
 	}
+	// With no idle timeout of its own it gets the default, and stays up.
+	if st := e.serverState("rev"); num(st["idleTimeoutSecs"]) != 600 {
+		t.Fatalf("rev: %v", st)
+	}
+	time.Sleep(2500 * time.Millisecond)
+	if st := e.serverState("rev"); st["state"] != "running" {
+		t.Fatalf("rev stopped right after a call: %v\n%s", st, e.log())
+	}
 	if r := e.cli("servers", "remove", "rev"); r["error"] == nil {
 		t.Fatalf("removed a built-in: %v", r)
 	}

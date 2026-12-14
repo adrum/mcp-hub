@@ -154,3 +154,21 @@ func anyStrings(v any) []string {
 	}
 	return out
 }
+
+// A modern server slow to answer server/discover (one relaying to a
+// remote service, say) answers it late and then refuses the initialize
+// the hub fell back to: the hub takes the late answer and carries on.
+func TestSlowDiscoverIsStillModern(t *testing.T) {
+	e := newEnv(t)
+	e.extra = []string{"MCP_HUB_PROBE_TIMEOUT_MS=300"}
+	e.writeConfig(e.fake("slow", []string{"echo"}, "--modern", "--discover-delay", "800"))
+	e.startDaemon()
+	s := e.shim()
+	s.initialize()
+	if got := text(t, s.call("slow_echo", map[string]any{"text": "late"})); got != "late" {
+		t.Fatal(got)
+	}
+	if !strings.Contains(e.log(), "answered server/discover late") {
+		t.Fatalf("log: %s", e.log())
+	}
+}

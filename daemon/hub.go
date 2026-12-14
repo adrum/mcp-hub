@@ -1193,6 +1193,9 @@ func withBuiltins(cfg *config.Config, builtins []config.Server) *config.Config {
 	out.Servers = make([]config.Server, 0, len(builtins)+len(cfg.Servers))
 	for _, b := range builtins {
 		b.Builtin = true
+		if b.IdleTimeoutSecs <= 0 {
+			b.IdleTimeoutSecs = config.DefaultIdleSecs
+		}
 		if b.Mode == "" {
 			b.Mode = config.ModeShared
 		}
