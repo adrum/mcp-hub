@@ -269,15 +269,20 @@ func (f *httpFront) tokenName(r *http.Request) string {
 	return name
 }
 
-func projectDir(r *http.Request) string {
+// projectDir is the session's folder from Mcp-Project-Dir or ?cwd=; one
+// that isn't absolute is refused, not guessed at.
+func projectDir(r *http.Request) (string, error) {
 	dir := r.Header.Get("Mcp-Project-Dir")
 	if dir == "" {
 		dir = r.URL.Query().Get("cwd")
 	}
-	if dir != "" && filepath.IsAbs(dir) {
-		return filepath.Clean(dir)
+	if dir == "" {
+		return "", nil
 	}
-	return ""
+	if !filepath.IsAbs(dir) {
+		return "", fmt.Errorf("the project folder %q must be an absolute path", dir)
+	}
+	return filepath.Clean(dir), nil
 }
 
 func httpError(w http.ResponseWriter, status int, code int, msg string) {
@@ -334,7 +339,10 @@ func (f *httpFront) session(r *http.Request, token string, msgs []map[string]any
 			modern = true
 		}
 	}
-	dir := projectDir(r)
+	dir, err := projectDir(r)
+	if err != nil {
+		return nil, false, err
+	}
 	ctx := map[string]any{"cwd": dir, "via": "http", "token": token}
 	newSession := func() *httpSession {
 		hs := &httpSession{token: token, waiting: map[string]chan map[string]any{}, lastUsed: time.Now()}

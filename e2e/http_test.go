@@ -125,6 +125,11 @@ func TestHTTPServing(t *testing.T) {
 		t.Fatalf("initialize: %v %v", res.Header, msgs)
 	}
 	h.post(map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"})
+	// A folder that isn't absolute is refused.
+	rel := &httpMCP{t: t, c: h.c, url: h.url, token: token, dir: "relative/path"}
+	if msgs, res := rel.post(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{}}); res.StatusCode != http.StatusBadRequest || !strings.Contains(fmt.Sprint(msgs), "absolute") {
+		t.Fatalf("relative folder: HTTP %d %v", res.StatusCode, msgs)
+	}
 	if got := dig(h.call(2, "tools/call", map[string]any{"name": "alpha_echo", "arguments": map[string]any{"text": "over http"}}), "result", "content", 0, "text"); got != "over http" {
 		t.Fatal(got)
 	}
