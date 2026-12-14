@@ -590,6 +590,11 @@ func (h *Hub) waitCatalog(timeout time.Duration) {
 			}
 		}
 		if ready || !time.Now().Before(deadline) {
+			// A server marks itself ready a moment before it rebuilds the
+			// catalog: don't answer from one that's missing it.
+			if h.catalogStale() {
+				h.rebuildCatalog()
+			}
 			return
 		}
 		h.mu.Lock()
@@ -1226,4 +1231,16 @@ func (h *Hub) ReloadBuiltins() {
 	h.configRead = false
 	h.mu.Unlock()
 	h.reloadConfig()
+}
+
+// catalogStale: an enabled server knows tools the catalog wasn't built
+// from.
+func (h *Hub) catalogStale() bool {
+	c := h.catalog()
+	for _, s := range h.serverList() {
+		if info := s.Info(); info != nil && s.Enabled() && c.built[s.Name] != info {
+			return true
+		}
+	}
+	return false
 }

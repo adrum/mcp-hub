@@ -23,6 +23,9 @@ type Catalog struct {
 	// Originals maps a tool's own name to where it is, for an MCP App
 	// calling it by that name.
 	Originals map[string][]toolPair
+	// built are the servers' entries the catalog was made from, so a
+	// server that has learned its tools since shows as missing.
+	built map[string]*Entry
 	// Apps is true when a server offers MCP Apps.
 	Apps bool
 	// Tasks is true when a server runs tool calls as tasks (2025-11-25);
@@ -148,6 +151,10 @@ func buildCatalog(sources []catalogSource, local []map[string]any, disabled func
 		if s.entry.OffersSkills() {
 			c.SkillsEnabled = true
 		}
+	}
+	c.built = map[string]*Entry{}
+	for _, s := range sources {
+		c.built[s.name] = s.entry
 	}
 	c.Prompts, c.PromptRoutes = buildPrompts(sources)
 	c.resources, c.Resources, c.ResourceTemplates = buildResourceRoutes(sources)
