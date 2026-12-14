@@ -205,7 +205,7 @@ func (h *Hub) broadcast(method string) {
 func (h *Hub) relay(s *Session, id any, server, method string, params map[string]any) {
 	srv := h.server(server)
 	if srv == nil || !srv.Enabled() {
-		s.send(protocol.Error(id, protocol.InvalidParams, server+" isn't in mcp-hub any more"))
+		s.send(protocol.Error(id, protocol.InvalidParams, server+" isn't in "+h.opts.appName()+" any more"))
 		return
 	}
 	r, err := srv.forSession(s).requestFor(s.ID, method, params)
@@ -251,7 +251,7 @@ func (h *Hub) readResource(s *Session, id any, params map[string]any) {
 func (h *Hub) forwardTo(s *Session, id any, server, method string, params map[string]any) {
 	srv := h.server(server)
 	if srv == nil || !srv.Enabled() {
-		s.send(protocol.Error(id, protocol.InvalidParams, server+" isn't in mcp-hub any more"))
+		s.send(protocol.Error(id, protocol.InvalidParams, server+" isn't in "+h.opts.appName()+" any more"))
 		return
 	}
 	if err := srv.forSession(s).forward(s, id, method, params); err != nil {

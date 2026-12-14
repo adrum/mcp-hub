@@ -168,7 +168,9 @@ func TestHTTPServing(t *testing.T) {
 	vm := e.cli("http", "token", "add", "vm")["token"].(string)
 	sock := filepath.Join(e.socketDir(), "http.sock")
 	u := &httpMCP{t: t, token: vm, url: "http://hub/mcp", c: &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return (&net.Dialer{}).DialContext(ctx, "unix", sock) }}}}
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+		}}}}
 	_, ures := u.post(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "vm", "version": "1"}}})
 	if ures.Header.Get("Mcp-Session-Id") == "" || !strings.Contains(e.log(), `with token "vm"`) {
 		t.Fatalf("unix socket: %v\n%s", ures.Header, e.log())

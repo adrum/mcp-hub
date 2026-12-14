@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -146,10 +147,14 @@ func TestAgentMessagesUseTheEmbeddersName(t *testing.T) {
 		t.Fatalf("why: %v", got["mcp-hub"])
 	}
 	// The instructions agents get name it too.
-	e.writeConfig(e.fake("alpha", []string{"echo"}))
+	e.writeConfig(e.fake("alpha", []string{"echo", "crash"}))
 	e.startDaemon()
 	s := e.shim()
 	if ins, _ := dig(s.initialize(), "result", "instructions").(string); !strings.HasPrefix(ins, "Butler serves") {
 		t.Fatalf("instructions: %q", ins)
+	}
+	// Errors agents get name it too.
+	if got := fmt.Sprint(s.call("alpha_crash", map[string]any{})); !strings.Contains(got, "Butler is restarting it") || strings.Contains(got, "mcp-hub") {
+		t.Fatalf("crash: %s", got)
 	}
 }

@@ -145,11 +145,11 @@ func planImport(agent any, existing []any, o ImportOptions) (*protocol.ImportPla
 			continue
 		}
 		if IsHub(name, command, o.HubNames) {
-			skip("this is mcp-hub itself")
+			skip("this is " + AppName + " itself")
 			continue
 		}
 		if !ValidName(name) {
-			skip("the name has characters the hub doesn't allow")
+			skip("the name has characters " + AppName + " doesn't allow")
 			continue
 		}
 		mode := ModeShared

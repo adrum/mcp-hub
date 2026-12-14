@@ -130,7 +130,7 @@ func (s *Server) probe(gen uint64) (map[string]any, error) {
 	}
 	if err != nil {
 		if err.Code == errUnsupportedV {
-			return nil, fmt.Errorf("it speaks only MCP versions mcp-hub doesn't (%s)", err.Message)
+			return nil, fmt.Errorf("it speaks only MCP versions %s doesn't (%s)", s.hub.opts.appName(), err.Message)
 		}
 		return nil, nil
 	}

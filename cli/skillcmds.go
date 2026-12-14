@@ -477,7 +477,7 @@ func (a *app) skillManageCmd() *cobra.Command {
 			if len(names) == 0 {
 				return errors.New("name skills to manage, or say --all")
 			}
-			if !yes && !a.json && interactive() && !confirm(fmt.Sprintf("Move %d skill(s) into MCP Hub and link them back?", len(names))) {
+			if !yes && !a.json && interactive() && !confirm(fmt.Sprintf("Move %d skill(s) into %s and link them back?", len(names), a.AppName)) {
 				return errors.New("nothing moved")
 			}
 			results := []protocol.SkillResult{}
@@ -517,9 +517,9 @@ func (a *app) skillManageCmd() *cobra.Command {
 	return cmd
 }
 
-func renderInstalled(w io.Writer, list []protocol.InstalledSkill) {
+func renderInstalled(w io.Writer, list []protocol.InstalledSkill, command string) {
 	if len(list) == 0 {
-		fmt.Fprintln(w, "no skills installed (try `mcp-hub skills add owner/repo --list`)")
+		fmt.Fprintf(w, "no skills installed (try `%s skills add owner/repo --list`)\n", command)
 		return
 	}
 	fmt.Fprintln(w, "Installed:")

@@ -73,7 +73,7 @@ func newLoopback(port int, app string) (*loopback, error) {
 			msg = "The sign-in was refused: " + e + " " + v.Get("error_description")
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><title>MCP Hub</title><body style="font:15px -apple-system,sans-serif;padding:3em;text-align:center">%s</body>`, html.EscapeString(msg))
+		fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><title>%s</title><body style="font:15px -apple-system,sans-serif;padding:3em;text-align:center">%s</body>`, html.EscapeString(l.app), html.EscapeString(msg))
 		l.once.Do(func() { l.got <- v })
 	})}
 	go l.srv.Serve(ln)

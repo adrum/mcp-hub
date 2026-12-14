@@ -111,7 +111,7 @@ func (o *Options) defaults() {
 	if o.AppName == "" {
 		o.AppName = protocol.DefaultAppName
 	}
-	agents.AppName = o.AppName
+	agents.AppName, skills.AppName, config.AppName = o.AppName, o.AppName, o.AppName
 
 	skills.UserAgent = "mcp-hub/" + o.Version
 	oauth.UserAgent = "mcp-hub/" + o.Version

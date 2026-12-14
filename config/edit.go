@@ -440,9 +440,9 @@ func SetSkillServed(path, name string, on bool) (string, error) {
 		return "", err
 	}
 	if on {
-		return fmt.Sprintf("The hub serves %s to every agent", name), nil
+		return fmt.Sprintf("%s serves %s to every agent", AppName, name), nil
 	}
-	return fmt.Sprintf("The hub no longer serves %s", name), nil
+	return fmt.Sprintf("%s no longer serves %s", AppName, name), nil
 }
 
 // CountSkills counts the skill folders (with a SKILL.md) in dir.

@@ -188,6 +188,9 @@ func PrepareDir(dir string) error {
 // been idle for opts.IdleExit, or another hub takes the socket over. It
 // stops every server before it returns.
 func Run(ctx context.Context, opts Options) error {
+	if opts.AppName != "" {
+		config.AppName, skills.AppName = opts.AppName, opts.AppName
+	}
 	if opts.PrimeWait == 0 {
 		opts.PrimeWait = 20 * time.Second
 	}
@@ -609,7 +612,7 @@ func (h *Hub) shutdown() {
 	var wg sync.WaitGroup
 	for _, s := range h.allServers() {
 		wg.Add(1)
-		go func() { defer wg.Done(); s.stop("the hub is exiting", true) }()
+		go func() { defer wg.Done(); s.stop(h.opts.appName()+" is exiting", true) }()
 	}
 	wg.Wait()
 }

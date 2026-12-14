@@ -35,8 +35,9 @@ type remoteConn struct {
 	// force renews it unless it's no longer used. nil when the config sets
 	// the Authorization header itself.
 	auth func(force bool, used string) (string, error)
-	// loginHint says how to sign in, in the app's words.
+	// loginHint says how to sign in, in the app's words; app names it.
 	loginHint string
+	app       string
 	// signedIn reports how the sign-in went: true on a request it allowed,
 	// false (with why) when the server wants one.
 	signedIn func(ok bool, why string)
@@ -67,6 +68,7 @@ func (s *Server) openRemote(gen uint64, spec config.Server) error {
 		c.signedIn = s.setSignedIn
 	}
 	app, command := s.hub.opts.appName(), s.hub.opts.command()
+	c.app = app
 	c.loginHint = fmt.Sprintf("use Sign In in %s, or run `%s servers login %s`", app, command, s.Name)
 	s.mu.Lock()
 	if s.generation != gen || s.phase != phaseStarting {
@@ -258,7 +260,7 @@ func (c *remoteConn) post(line []byte) {
 		c.lost("the remote session expired")
 		return
 	case res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden:
-		fail(fmt.Sprintf("%s refused the hub (HTTP %d): check the API key header it needs", c.url, res.StatusCode))
+		fail(fmt.Sprintf("%s refused %s (HTTP %d): check the API key header it needs", c.url, c.app, res.StatusCode))
 		return
 	case res.StatusCode == http.StatusAccepted:
 		return

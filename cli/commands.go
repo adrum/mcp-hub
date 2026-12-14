@@ -224,15 +224,15 @@ func (a *app) listServers() error {
 		c = nil
 	}
 	rep := a.snapshot(c).Servers
-	return a.print(rep, func(w io.Writer) { renderServers(w, rep) })
+	return a.print(rep, func(w io.Writer) { renderServers(w, rep, a.command()) })
 }
 
-func renderServers(w io.Writer, rep protocol.ServersReport) {
+func renderServers(w io.Writer, rep protocol.ServersReport, command string) {
 	if !rep.HubRunning {
 		fmt.Fprintln(w, "hub: not running")
 	}
 	if len(rep.Servers) == 0 {
-		fmt.Fprintln(w, "no servers configured (try `mcp-hub import --dry-run` or `mcp-hub servers add`)")
+		fmt.Fprintf(w, "no servers configured (try `%s import --dry-run` or `%s servers add`)\n", command, command)
 	} else {
 		tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 		fmt.Fprintln(tw, "NAME\tSTATE\tPID\tMEMORY\tSESSIONS\tLAST CALL\tTOOLS")
@@ -556,13 +556,13 @@ func (a *app) listSkills() error {
 	}
 	rep := a.snapshot(c).Skills
 	return a.print(rep, func(w io.Writer) {
-		renderInstalled(w, rep.Installed)
+		renderInstalled(w, rep.Installed, a.command())
 		fmt.Fprintln(w)
 		if c == nil {
 			fmt.Fprintln(w, "hub: not running (servers' skills show when it runs)")
 		}
 		if len(rep.Folders) == 0 {
-			fmt.Fprintln(w, "no skill folders (add one with `mcp-hub skills folders add PATH`)")
+			fmt.Fprintf(w, "no skill folders (add one with `%s skills folders add PATH`)\n", a.command())
 		}
 		for _, f := range rep.Folders {
 			note := fmt.Sprintf("%d skills", f.Skills)

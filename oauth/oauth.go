@@ -336,7 +336,7 @@ func register(ctx context.Context, md *Metadata, redirect string, client ClientI
 		if why == "" {
 			why = fmt.Sprintf("HTTP %d", res.StatusCode)
 		}
-		return "", "", fmt.Errorf("%s refused to register MCP Hub: %s", md.Issuer, why)
+		return "", "", fmt.Errorf("%s refused to register %s: %s", md.Issuer, client.Name, why)
 	}
 	return out.ClientID, out.ClientSecret, nil
 }

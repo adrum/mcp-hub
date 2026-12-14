@@ -382,7 +382,7 @@ func ensureLink(dir, name, target string) error {
 		cur, _ := os.Readlink(link)
 		return fmt.Errorf("%s already links somewhere else (%s)", config.Tilde(link), cur)
 	case "folder":
-		return fmt.Errorf("%s is a real folder; manage it with MCP Hub first", config.Tilde(link))
+		return fmt.Errorf("%s is a real folder; manage it with %s first", config.Tilde(link), AppName)
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -567,7 +567,7 @@ func install(h Home, l *lock, src Source, commit string, s found, agents []strin
 			continue
 		}
 		if linkState(h.linkDir(a), s.Name) == "folder" {
-			return fmt.Errorf("%s already has its own %s; manage it with MCP Hub or remove it first", config.Tilde(h.linkDir(a)), s.Name)
+			return fmt.Errorf("%s already has its own %s; manage it with %s or remove it first", config.Tilde(h.linkDir(a)), s.Name, AppName)
 		}
 	}
 	if err := writeFolder(s.dir, dest); err != nil {
@@ -771,7 +771,7 @@ func Manage(h Home, name, keep string) error {
 		return h.settleAgentCopy(name, keep)
 	}
 	if h.managed(name) && !(h.NPX() && linkState(h.Claude, name) == "folder") {
-		return fmt.Errorf("%s is already managed by MCP Hub", name)
+		return fmt.Errorf("%s is already managed by %s", name, AppName)
 	}
 	if linkState(h.Claude, name) == "folder" && linkState(h.Canonical, name) == "folder" {
 		drop := ""
@@ -845,7 +845,7 @@ func Manage(h Home, name, keep string) error {
 // unlinks it.
 func SetLink(h Home, name, agent string, on bool) error {
 	if !h.managed(name) {
-		return fmt.Errorf("%s isn't managed by MCP Hub; manage it first", name)
+		return fmt.Errorf("%s isn't managed by %s; manage it first", name, AppName)
 	}
 	if agent != AgentClaude && agent != AgentAgents {
 		return fmt.Errorf("links are for claude-code or agents, not %q", agent)
@@ -861,7 +861,7 @@ func SetLink(h Home, name, agent string, on bool) error {
 		return ensureLink(dir, name, h.storePath(name))
 	}
 	if linkState(dir, name) == "folder" {
-		return fmt.Errorf("%s is a real folder, not MCP Hub's link", config.Tilde(filepath.Join(dir, name)))
+		return fmt.Errorf("%s is a real folder, not %s's link", config.Tilde(filepath.Join(dir, name)), AppName)
 	}
 	dropLink(dir, name)
 	return nil

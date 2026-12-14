@@ -234,7 +234,7 @@ func (h Home) settleAgentCopy(name, keep string) error {
 		}
 	}
 	if agentDir == "" {
-		return fmt.Errorf("%s is already managed by MCP Hub", name)
+		return fmt.Errorf("%s is already managed by %s", name, AppName)
 	}
 	store, agent := h.storePath(name), filepath.Join(agentDir, name)
 	same := folderHash(store) == folderHash(agent)
@@ -254,7 +254,7 @@ func (h Home) settleAgentCopy(name, keep string) error {
 			os.RemoveAll(agent)
 		}
 	default:
-		return fmt.Errorf("%s has a different copy in MCP Hub's store and in %s; choose which to keep (store or agent)", name, config.Tilde(agentDir))
+		return fmt.Errorf("%s has a different copy in %s's store and in %s; choose which to keep (store or agent)", name, AppName, config.Tilde(agentDir))
 	}
 	return ensureLink(agentDir, name, store)
 }

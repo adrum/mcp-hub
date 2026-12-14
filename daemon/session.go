@@ -336,7 +336,7 @@ func (h *Hub) callTool(s *Session, id any, params map[string]any) {
 				servers[i] = f.server
 			}
 			s.send(protocol.Error(id, protocol.InvalidParams,
-				fmt.Sprintf("several servers have a tool named %q (%s); call it by its mcp-hub name", name, strings.Join(servers, ", "))))
+				fmt.Sprintf("several servers have a tool named %q (%s); call it by its name in %s", name, strings.Join(servers, ", "), h.opts.appName())))
 			return
 		}
 	}
@@ -367,7 +367,7 @@ func (h *Hub) callTool(s *Session, id any, params map[string]any) {
 	}
 	server := h.server(route.server)
 	if server == nil {
-		s.send(protocol.ToolError(id, route.server+" was removed from mcp-hub"))
+		s.send(protocol.ToolError(id, route.server+" was removed from "+h.opts.appName()))
 		return
 	}
 	if err := server.forSession(s).call(s, id, route.tool, params); err != nil {

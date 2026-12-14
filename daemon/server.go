@@ -281,7 +281,7 @@ func (s *Server) ensureRunning() error {
 	s.mu.Lock()
 	if !s.spec.Enabled {
 		s.mu.Unlock()
-		return fmt.Errorf("%s is turned off in mcp-hub", s.Name)
+		return fmt.Errorf("%s is turned off in %s", s.Name, s.hub.opts.appName())
 	}
 	for {
 		now := time.Now()
@@ -1041,7 +1041,7 @@ func (s *Server) onMessage(gen uint64, msg map[string]any) {
 			why = "several sessions have calls running on this server"
 		}
 		s.answer(gen, protocol.Error(id, protocol.InternalError,
-			fmt.Sprintf("mcp-hub shares this server between sessions and can't route %s: %s", method, why)))
+			fmt.Sprintf("%s shares this server between sessions and can't route %s: %s", s.hub.opts.appName(), method, why)))
 	}
 }
 
@@ -1212,7 +1212,7 @@ func (s *Server) onExit(gen uint64, why string) {
 		what = "failed while starting"
 	}
 	logf("[%s] %s (%s; %s); %s", s.Name, what, why, status, next)
-	s.failPending(list, fmt.Sprintf("%s crashed while this call ran (%s). mcp-hub is restarting it; retry the call.", s.Name, status))
+	s.failPending(list, fmt.Sprintf("%s crashed while this call ran (%s). %s is restarting it; retry the call.", s.Name, status, s.hub.opts.appName()))
 	s.hub.changedSoon()
 	if restart {
 		s.scheduleRestart(delay, genNow)
