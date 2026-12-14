@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -241,12 +242,20 @@ func (a *app) skillFolder(name string) string {
 }
 
 func (a *app) skillShowCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "show NAME",
+	var server string
+	cmd := &cobra.Command{
+		Use:   "show NAME | URI | --server SERVER NAME",
 		Short: "Print a skill's SKILL.md and list the files beside it",
-		Args:  cobra.ExactArgs(1),
+		Long: "Print an installed skill's SKILL.md and list the files beside it. For a skill the hub\n" +
+			"serves, give its URI as `skills --json` lists it (skill://<server>.connector/... for a\n" +
+			"server's), or --server and its name: it's read through the hub, which starts if it\n" +
+			"isn't running.",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
+			if server != "" || strings.HasPrefix(name, "skill://") {
+				return a.showServedSkill(name, server)
+			}
 			dir := a.skillFolder(name)
 			if dir == "" {
 				return fmt.Errorf("no installed skill named %s", name)
@@ -293,6 +302,8 @@ func (a *app) skillShowCmd() *cobra.Command {
 			})
 		},
 	}
+	cmd.Flags().StringVar(&server, "server", "", "the server serving the skill (read through the hub)")
+	return cmd
 }
 
 func (a *app) skillRemoveCmd() *cobra.Command {
@@ -651,4 +662,39 @@ func (a *app) skillCheckCmd() *cobra.Command {
 			})
 		},
 	}
+}
+
+// showServedSkill reads a skill the hub serves, through the hub, starting
+// it when it isn't running.
+func (a *app) showServedSkill(arg, server string) error {
+	params := map[string]any{"uri": arg}
+	if server != "" {
+		params = map[string]any{"serverName": server, "name": arg}
+	}
+	c, err := a.dial()
+	if err != nil {
+		if err := a.startBackground(900); err != nil {
+			return fmt.Errorf("the hub isn't running and couldn't start: %v", err)
+		}
+		if err := a.waitForHub(15 * time.Second); err != nil {
+			return fmt.Errorf("the hub didn't start: %v", err)
+		}
+		if c, err = a.dial(); err != nil {
+			return err
+		}
+	}
+	defer c.Close()
+	var f protocol.SkillFile
+	if err := c.Call(protocol.MethodSkillRead, params, &f); err != nil {
+		return err
+	}
+	return a.print(f, func(w io.Writer) {
+		fmt.Fprint(w, f.Content)
+		if len(f.Files) > 0 {
+			fmt.Fprintf(w, "\n--- also in %s:\n", f.URI)
+			for _, x := range f.Files {
+				fmt.Fprintln(w, "  "+x)
+			}
+		}
+	})
 }

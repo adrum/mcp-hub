@@ -25,6 +25,7 @@ const (
 	MethodSkillServe     = "skills/serve"          // {skill, enabled}: serve a managed skill
 	MethodImport         = "import"                // ImportRequest -> ImportPlan
 	MethodServerTools    = "servers/tools"         // {name, refresh} -> ServerTools
+	MethodSkillRead      = "skills/read"           // {uri} or {server, name} -> SkillFile
 	MethodServerRefresh  = "servers/refresh"       // {names, all} -> ServersRefreshed
 
 	NotifyChanged = "notifications/hub/changed"
@@ -323,8 +324,12 @@ type AgentsReport struct {
 // SkillFile is one skill's SKILL.md and the files beside it.
 type SkillFile struct {
 	Name string `json:"name"`
-	// Path is the skill's folder.
-	Path    string `json:"path"`
+	// Path is the skill's folder (for one on this machine).
+	Path string `json:"path,omitempty"`
+	// Server serves it, and URI is how agents read it, for a skill the hub
+	// serves.
+	Server  string `json:"server,omitempty"`
+	URI     string `json:"uri,omitempty"`
 	Content string `json:"content"`
 	// Files are the other files in the folder, relative to it.
 	Files     []string `json:"files"`

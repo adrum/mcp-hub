@@ -564,3 +564,39 @@ func TestBuiltinSkillFolders(t *testing.T) {
 		t.Fatalf("the built-in folder went into the config: %s", b)
 	}
 }
+
+// skills show reads a skill a server serves, by its URI or --server and
+// name, through the hub, starting the hub when it isn't running.
+func TestShowAServersSkill(t *testing.T) {
+	e := newEnv(t)
+	e.writeConfig(e.fake("docs", []string{"echo"}, "--skills", "alpha"))
+	e.startDaemon()
+	s := e.shim()
+	s.initialize()
+	uri := ""
+	for _, x := range e.cli("skills")["skills"].([]any) {
+		if dig(x, "source") == "server" && dig(x, "name") == "alpha" {
+			uri, _ = dig(x, "uri").(string)
+		}
+	}
+	if !strings.HasPrefix(uri, "skill://") {
+		t.Fatalf("no server skill listed: %v", e.cli("skills")["skills"])
+	}
+	check := func(r map[string]any) {
+		t.Helper()
+		files := fmt.Sprint(r["files"])
+		if !strings.Contains(fmt.Sprint(r["content"]), "Fake skill alpha from docs") || r["server"] != "docs" || r["uri"] != uri ||
+			!strings.Contains(files, "references/guide.md") || !strings.Contains(files, "assets/logo.png") {
+			t.Fatalf("show: %v", r)
+		}
+	}
+	check(e.cli("skills", "show", uri))
+	check(e.cli("skills", "show", "--server", "docs", "alpha"))
+	if r := e.cli("skills", "show", "--server", "docs", "nope"); r["error"] == nil {
+		t.Fatal(r)
+	}
+	s.close()
+	e.stopDaemon()
+	check(e.cli("skills", "show", uri))
+	e.cli("stop")
+}

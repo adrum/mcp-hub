@@ -1023,6 +1023,8 @@ func errorText(err error) string {
 
 type nameParams struct {
 	Name    string                `json:"name"`
+	URI     string                `json:"uri"`
+	Srv     string                `json:"serverName"`
 	Names   []string              `json:"names"`
 	All     bool                  `json:"all"`
 	Refresh bool                  `json:"refresh"`
@@ -1094,6 +1096,8 @@ func (h *Hub) control(c *protocol.Conn, method string, params map[string]any) (a
 	switch method {
 	case protocol.MethodServerTools:
 		return h.serverTools(p.Name, p.Refresh)
+	case protocol.MethodSkillRead:
+		return h.readSkill(p.URI, p.Srv, p.Name)
 	case protocol.MethodServerRefresh:
 		return h.refreshServers(p.Names, p.All)
 	case protocol.MethodServerAdd:
