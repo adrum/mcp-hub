@@ -55,6 +55,9 @@ type Config struct {
 	SkillFolders []string
 	// HTTP: serving the hub over MCP Streamable HTTP (off unless enabled).
 	HTTP HTTPConfig
+	// History: keeping a searchable copy of agent sessions (off unless
+	// enabled).
+	History HistoryConfig
 	// BuiltinSkillFolders are folders of skills the embedding app ships
 	// (Butler's): served like SkillFolders, but never in the file.
 	BuiltinSkillFolders []string
@@ -381,6 +384,9 @@ func Parse(text []byte) (*Config, error) {
 		c.SkillFolders, c.DisabledSkills = skillsSection(m, &c.Skipped)
 		if hc, ok := m["http"].(map[string]any); ok {
 			c.HTTP = readHTTP(hc)
+		}
+		if hc, ok := m["history"].(map[string]any); ok {
+			c.History = readHistory(hc)
 		}
 		if sk, ok := m["skills"].(map[string]any); ok {
 			c.SkillsStore, _ = sk["store"].(string)
