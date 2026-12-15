@@ -66,6 +66,14 @@ func TestMCP20260728IsBridged(t *testing.T) {
 	if dig(tl, "result", "resultType") != "complete" || len(dig(tl, "result", "tools").([]any)) == 0 {
 		t.Fatalf("tools/list: %v", tl)
 	}
+	// 2026 list results say how long they may be cached (OpenCode refuses
+	// a tools/list without ttlMs).
+	for _, m := range []string{"tools/list", "prompts/list", "resources/list", "resources/templates/list"} {
+		r := modern.modern(m, nil)
+		if ttl := dig(r, "result", "ttlMs"); ttl == nil || num(ttl) != 0 || dig(r, "result", "cacheScope") != "private" {
+			t.Errorf("%s: %v", m, r)
+		}
+	}
 	// input_required from the modern server passes through untouched.
 	r := modern.modern("tools/call", map[string]any{"name": "neo_ask_mrtr", "arguments": map[string]any{}})
 	if dig(r, "result", "resultType") != "input_required" || dig(r, "result", "requestState") != "st1" {

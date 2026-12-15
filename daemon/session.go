@@ -69,6 +69,17 @@ func (s *Session) send(m any) {
 	s.out.Write(m)
 }
 
+// listResult adds what a 2026-07-28 list result carries: how long it may
+// be cached (not at all: the hub's lists change as servers come and go)
+// and for whom.
+func (s *Session) listResult(r map[string]any) map[string]any {
+	if s.modern.Load() {
+		r["ttlMs"] = 0
+		r["cacheScope"] = "private"
+	}
+	return r
+}
+
 func (s *Session) setContext(ctx map[string]any) {
 	s.mu.Lock()
 	s.context = ctx
@@ -214,9 +225,9 @@ func (h *Hub) handle(s *Session, msg map[string]any) {
 			h.waitCatalog(h.opts.PrimeWait)
 			c := h.catalog()
 			if s.apps.Load() {
-				s.send(protocol.Result(id, map[string]any{"tools": c.Tools}))
+				s.send(protocol.Result(id, s.listResult(map[string]any{"tools": c.Tools})))
 			} else {
-				s.send(protocol.Result(id, map[string]any{"tools": c.ModelTools}))
+				s.send(protocol.Result(id, s.listResult(map[string]any{"tools": c.ModelTools})))
 			}
 		case "tools/call":
 			go h.callTool(s, id, params)
@@ -252,15 +263,15 @@ func (h *Hub) handle(s *Session, msg map[string]any) {
 			}()
 		case "resources/list":
 			h.waitCatalog(h.opts.PrimeWait)
-			s.send(protocol.Result(id, map[string]any{"resources": h.catalog().Resources}))
+			s.send(protocol.Result(id, s.listResult(map[string]any{"resources": h.catalog().Resources})))
 		case "resources/templates/list":
 			h.waitCatalog(h.opts.PrimeWait)
-			s.send(protocol.Result(id, map[string]any{"resourceTemplates": h.catalog().ResourceTemplates}))
+			s.send(protocol.Result(id, s.listResult(map[string]any{"resourceTemplates": h.catalog().ResourceTemplates})))
 		case "resources/subscribe", "resources/unsubscribe":
 			go h.subscribe(s, id, params, method == "resources/subscribe")
 		case "prompts/list":
 			h.waitCatalog(h.opts.PrimeWait)
-			s.send(protocol.Result(id, map[string]any{"prompts": h.catalog().Prompts}))
+			s.send(protocol.Result(id, s.listResult(map[string]any{"prompts": h.catalog().Prompts})))
 		case "prompts/get":
 			go h.getPrompt(s, id, params)
 		case "completion/complete":
