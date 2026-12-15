@@ -25,7 +25,11 @@ Off by default. `http enable` serves the hub to MCP clients over Streamable HTTP
 
 ## Session history
 
-Off by default. `history enable` keeps a searchable copy of Claude Code (`~/.claude/projects`), Codex (`~/.codex/sessions`) and OpenCode (`~/.local/share/opencode/opencode.db`, read only) sessions in `Data/history.db` (SQLite with full-text search, 0600). The hub imports new and changed sessions when history is turned on, when it starts, and every 5 minutes. While history is on, every agent gets three tools from the hub itself: `history_search` (full-text, by agent or project), `history_list` and `history_get` (a session's messages, a page at a time). Messages are kept as typed; tool calls and their results are shortened, and thinking isn't kept. `history exclude FOLDER` leaves a project out and drops what was kept of it; `history disable --delete` turns it off and deletes the database. The agents' own transcripts are never changed.
+Off by default. `history enable` keeps a searchable copy of Claude Code (`~/.claude/projects`), Codex (`~/.codex/sessions`) and OpenCode (`~/.local/share/opencode/opencode.db`, read only) sessions in `Data/history.db` (SQLite with full-text search, 0600). The hub imports new and changed sessions when history is turned on, when it starts, and every 5 minutes. While history is on, every agent gets tools from the hub itself: `history_search` (full-text, by agent, project or folder), `history_list`, `history_resume` (a session condensed to continue it in this conversation) and `history_get` (a session's messages, a page at a time). Messages are kept as typed; tool calls and their results are shortened, and thinking isn't kept. `history exclude FOLDER` leaves a project out and drops what was kept of it; `history disable --delete` turns it off and deletes the database. The agents' own transcripts are never changed.
+
+### `/hub-resume` in every agent
+
+Turning history on also installs a `hub-resume` skill (linked into `~/.claude/skills` and `~/.agents/skills`) and an OpenCode command. In any agent, `/hub-resume` (`$hub-resume` in Codex) lists this folder's sessions from Claude Code, Codex and OpenCode, each marked with its agent; pick one and it's loaded into the current conversation with `history_resume`. `/hub-resume sitemap` searches instead. Nothing is written into the agents' own session stores: the session you continue in is recorded as usual, so it can be loaded back the other way later. Turning history off removes the skill and the command.
 
 ### Switching agents: `hub claude`, `hub codex`, `hub opencode`
 
@@ -66,7 +70,7 @@ MCP Hub (`mcp-hub-gui`, bundled as `MCP Hub.app` by `gui/scripts/bundle.sh`) is 
 
 - **Servers**: add (local or remote), edit, choose how each runs (shared, per session, per project), sign in, turn on or off, restart, move to an agent, remove.
 - **Skills**: browse skills.sh, install from a source, update, read a skill's SKILL.md, remove, choose Claude Code, agents and the hub per skill.
-- **Settings**: Dock and menu bar, where installed skills live, start at login, keep the hub running; and each agent's own MCP servers (Claude Code, Codex, Claude Desktop, Cursor, VS Code): add, edit, remove, move to the hub.
+- **Settings**: Dock and menu bar, where installed skills live, start at login, keep the hub running; and each agent's own MCP servers (Claude Code, Codex, Claude Desktop, Cursor, VS Code, OpenCode): add, edit, remove, move to the hub.
 
 It's a thin wrapper over the CLI: it reads `mcp-hub status --watch --json` and runs `mcp-hub --json …` for every action.
 
@@ -93,7 +97,7 @@ mcp-hub claude|codex|opencode   start an agent, or resume any agent's session in
 mcp-hub link               add the short `hub` command (~/.local/bin/hub); --remove takes it away
 ```
 
-`AGENT` is `claude-code`, `codex`, `claude-desktop`, `cursor` or `vscode`. Claude Code and Codex are changed through their own CLIs; Claude Desktop, Cursor and VS Code through their JSON config files (only the servers, keeping everything else; a VS Code file with comments isn't rewritten). Each agent's config is backed up first, in `Data/backups/`.
+`AGENT` is `claude-code`, `codex`, `claude-desktop`, `cursor`, `vscode` or `opencode`. Claude Code and Codex are changed through their own CLIs; Claude Desktop, Cursor, VS Code and OpenCode (`~/.config/opencode/opencode.json`, under `mcp`) through their JSON config files (only the servers, keeping everything else; a VS Code file with comments isn't rewritten). Each agent's config is backed up first, in `Data/backups/`.
 
 Every command takes `--json`. While the hub runs, edits go through it and apply at once; otherwise they go straight to the config file. `import` never edits `~/.claude.json`: it prints the `claude mcp add`/`remove` commands that switch Claude Code over; porthole comes in per session and glab per project.
 
