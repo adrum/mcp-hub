@@ -23,6 +23,10 @@ mcp-hub CLI, the Mac app, Butler ──┘                                     (
 
 Off by default. `http enable` serves the hub to MCP clients over Streamable HTTP on a unix socket beside the hub's (`Run/http.sock`, or the embedding app's `daemon.Options.HTTPSocket`), a TCP port (`--port N` for 127.0.0.1:N, or `--addr`, which must be loopback unless `--public`; `daemon.Options.HTTPAddr` when embedded), or both; `--socket=false` serves over TCP only. Every request needs a bearer token: `http token` prints the default one (`--rotate` replaces it), and `http token add|remove NAME` gives a separate one to, say, a VM; the log records which token opened each session. Tokens are in `Config/http-tokens.json` (0600). Each HTTP session is a hub session, with its project folder from the `Mcp-Project-Dir` header or `?cwd=`. Anyone with a token can use every tool the hub serves.
 
+## Session history
+
+Off by default. `history enable` keeps a searchable copy of Claude Code (`~/.claude/projects`) and Codex (`~/.codex/sessions`) sessions in `Data/history.db` (SQLite with full-text search, 0600). The hub imports new and changed sessions when history is turned on, when it starts, and every 5 minutes. While history is on, every agent gets three tools from the hub itself: `history_search` (full-text, by agent or project), `history_list` and `history_get` (a session's messages, a page at a time). Messages are kept as typed; tool calls and their results are shortened, and thinking isn't kept. `history exclude FOLDER` leaves a project out and drops what was kept of it; `history disable --delete` turns it off and deletes the database. The agents' own transcripts are never changed.
+
 ## Protocol
 
 The hub speaks MCP 2025-11-25 and earlier with an `initialize` handshake, and 2026-07-28 (stateless, `server/discover`, `subscriptions/listen`, multi round-trip requests) to agents and servers alike, bridging between them: a server on either version works for an agent on either. It passes through resources (with subscriptions), prompts, completions, MCP Apps (`ui://` resources, app-only tools hidden from clients that don't render apps), Tasks (2025-11-25, and the 2026 `io.modelcontextprotocol/tasks` extension between parties that both speak it) and Skills over MCP.
@@ -71,6 +75,7 @@ mcp-hub install | uninstall  run the hub as a LaunchAgent (<BUNDLE_ID>.daemon)
 mcp-hub config             where things live; config client-metadata URL prints the OAuth client document
 mcp-hub daemon             run the hub in the foreground (--take-over replaces a running hub)
 mcp-hub http               serve the hub over Streamable HTTP too: http enable [--port N] [--socket=false] [--public], disable, token
+mcp-hub history            searchable session history: history enable|disable [--delete], exclude, import, search, list, show
 ```
 
 `AGENT` is `claude-code`, `codex`, `claude-desktop`, `cursor` or `vscode`. Claude Code and Codex are changed through their own CLIs; Claude Desktop, Cursor and VS Code through their JSON config files (only the servers, keeping everything else; a VS Code file with comments isn't rewritten). Each agent's config is backed up first, in `Data/backups/`.
@@ -85,6 +90,7 @@ mcp-hub follows Butler's layout:
 | --- | --- |
 | Config | `~/Library/Application Support/mcp-hub/Config/servers.json` |
 | Tool cache | `~/Library/Application Support/mcp-hub/Data/cache/` |
+| Session history | `~/Library/Application Support/mcp-hub/Data/history.db` (when on) |
 | Socket | `~/Library/Application Support/mcp-hub/Run/hub.sock` |
 | Log | `~/Library/Logs/mcp-hub/hub.log` |
 
@@ -96,7 +102,8 @@ mcp-hub follows Butler's layout:
     "env": {}, "enabled": true, "mode": "shared", "idleTimeoutSecs": 600},
    {"name": "linear", "url": "https://mcp.linear.app/mcp", "headers": {}}],
  "skills": {"folders": ["~/.agents/skills"], "disabled": ["github/review"],
-            "served": ["review-pr"], "store": "npx"}}
+            "served": ["review-pr"], "store": "npx"},
+ "history": {"enabled": true, "exclude": ["~/clients/secret"]}}
 ```
 
 `cwd` is optional and defaults to your home folder (for per-project servers, the project folder). `mode` is `shared`, `per-session` or `per-project`. An older `servers.json` at the top of the folder is moved into `Config/`. OAuth sign-ins are in the Keychain (service "MCP Hub OAuth"), not in this file.
