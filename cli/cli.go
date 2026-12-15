@@ -17,6 +17,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -188,6 +189,11 @@ func NewCommand(o Options) *cobra.Command {
 		a.sessionsCmd(), a.skillsCmd(), a.importCmd(), a.agentsCmd(), a.configCmd(), a.httpCmd(),
 		a.historyCmd(),
 	)
+	root.AddCommand(a.launchCmds()...)
+	if b := strings.TrimSuffix(filepath.Base(executable()), ".exe"); b == "mcp-hub" {
+		// Only mcp-hub's own binary, not an app embedding the commands.
+		root.AddCommand(a.linkCmd())
+	}
 	if o.LaunchAgentLabel != "" {
 		root.AddCommand(a.installCmd(), a.uninstallCmd())
 	}
