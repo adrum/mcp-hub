@@ -34,6 +34,8 @@ type Catalog struct {
 	TasksExt bool
 	// Routes maps an exposed name to (server, original tool name).
 	Routes map[string]toolPair
+	// Internal are the hub's own tools (the history_* tools).
+	Internal map[string]bool
 	// Instructions for initialize.
 	Instructions string
 	// Skills is skills/list as sessions see it: local skills, then servers'.

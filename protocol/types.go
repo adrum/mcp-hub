@@ -27,6 +27,7 @@ const (
 	MethodServerTools    = "servers/tools"         // {name, refresh} -> ServerTools
 	MethodSkillRead      = "skills/read"           // {uri} or {server, name} -> SkillFile
 	MethodServerRefresh  = "servers/refresh"       // {names, all} -> ServersRefreshed
+	MethodHistoryImport  = "history/import"        // -> HistoryStatus, once an import is done
 
 	NotifyChanged = "notifications/hub/changed"
 )
@@ -92,9 +93,22 @@ type Status struct {
 	LaunchAgent string `json:"launchAgent,omitempty"`
 	// HTTP is the hub's MCP over HTTP, when it's serving it.
 	HTTP *HTTPStatus `json:"http,omitempty"`
+	// History is the session history, when it's on.
+	History *HistoryStatus `json:"history,omitempty"`
 	// Custom is true when environment overrides point mcp-hub somewhere
 	// other than the real, per-user setup (a test or sandbox).
 	Custom bool `json:"custom,omitempty"`
+}
+
+// HistoryStatus is the hub's session history import.
+type HistoryStatus struct {
+	Enabled   bool `json:"enabled"`
+	Importing bool `json:"importing"`
+	// LastImport is when the last import finished (Unix seconds), and
+	// Imported how many sessions it brought in or updated.
+	LastImport int64  `json:"lastImport,omitempty"`
+	Imported   int    `json:"imported"`
+	Error      string `json:"error,omitempty"`
 }
 
 // ServerConfig is one server as the config file holds it.

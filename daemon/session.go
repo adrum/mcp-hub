@@ -313,6 +313,11 @@ func (h *Hub) callTool(s *Session, id any, params map[string]any) {
 		s.send(protocol.Error(id, protocol.InvalidParams, "tools/call needs a tool name"))
 		return
 	}
+	if h.catalog().Internal[name] {
+		args, _ := params["arguments"].(map[string]any)
+		h.callHistory(s, id, name, args)
+		return
+	}
 	route, ok := h.catalog().Routes[name]
 	if !ok {
 		// A server may still be reporting its tools.

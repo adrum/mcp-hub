@@ -146,6 +146,7 @@ type Hub struct {
 	local      *LocalSkills
 	skillsSig  uint64
 	skillsRead bool
+	hist       historyState
 
 	nextSession atomic.Int64
 	ticks       atomic.Int64
@@ -414,6 +415,7 @@ func (h *Hub) applyConfig(cfg *config.Config) {
 	h.mu.Unlock()
 	cfg = withBuiltins(cfg, builtins)
 	defer h.applyHTTP(cfg.HTTP)
+	defer h.applyHistory(cfg.History)
 	if len(h.opts.BuiltinSkillFolders) > 0 {
 		c := *cfg
 		c.BuiltinSkillFolders = h.opts.BuiltinSkillFolders
@@ -544,6 +546,7 @@ func (h *Hub) rebuildCatalog() {
 		}
 	}
 	next := buildCatalog(sources, local, h.skillDisabled, h.opts.appName())
+	h.addHistoryTools(next)
 	h.mu.Lock()
 	prev := h.cat
 	h.cat = next
@@ -626,6 +629,7 @@ func (h *Hub) tick() {
 	for _, s := range h.allServers() {
 		s.idleCheck()
 	}
+	h.historyTick()
 }
 
 func (h *Hub) shutdown() {
@@ -636,6 +640,12 @@ func (h *Hub) shutdown() {
 		go func() { defer wg.Done(); s.stop(h.opts.appName()+" is exiting", true) }()
 	}
 	wg.Wait()
+	h.hist.mu.Lock()
+	if h.hist.db != nil && !h.hist.running {
+		h.hist.db.Close()
+		h.hist.db = nil
+	}
+	h.hist.mu.Unlock()
 }
 
 // MARK: connections
@@ -768,7 +778,7 @@ func (h *Hub) status() protocol.Status {
 	st := protocol.Status{
 		Running: true, Version: h.opts.Version, Protocol: protocol.Version, PID: os.Getpid(),
 		StartedAt: h.startedAt, Socket: h.opts.Layout.Socket, Config: h.opts.Layout.ConfigFile,
-		Log: h.opts.Layout.LogFile, Servers: len(servers.Servers), HTTP: h.httpStatus(),
+		Log: h.opts.Layout.LogFile, Servers: len(servers.Servers), HTTP: h.httpStatus(), History: h.historyStatus(),
 		Tools: len(h.catalog().Tools), Skills: len(h.catalog().Skills),
 	}
 	h.mu.Lock()
@@ -1055,6 +1065,12 @@ func (h *Hub) control(c *protocol.Conn, method string, params map[string]any) (a
 	switch method {
 	case protocol.MethodStatus:
 		return h.status(), nil
+	case protocol.MethodHistoryImport:
+		if !h.historyOn() {
+			return nil, errors.New("session history is off; turn it on first")
+		}
+		<-h.importHistory()
+		return h.historyStatus(), nil
 	case protocol.MethodServers:
 		return h.serversReport(), nil
 	case protocol.MethodSessions:
