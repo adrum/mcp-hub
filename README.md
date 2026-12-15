@@ -25,7 +25,20 @@ Off by default. `http enable` serves the hub to MCP clients over Streamable HTTP
 
 ## Session history
 
-Off by default. `history enable` keeps a searchable copy of Claude Code (`~/.claude/projects`) and Codex (`~/.codex/sessions`) sessions in `Data/history.db` (SQLite with full-text search, 0600). The hub imports new and changed sessions when history is turned on, when it starts, and every 5 minutes. While history is on, every agent gets three tools from the hub itself: `history_search` (full-text, by agent or project), `history_list` and `history_get` (a session's messages, a page at a time). Messages are kept as typed; tool calls and their results are shortened, and thinking isn't kept. `history exclude FOLDER` leaves a project out and drops what was kept of it; `history disable --delete` turns it off and deletes the database. The agents' own transcripts are never changed.
+Off by default. `history enable` keeps a searchable copy of Claude Code (`~/.claude/projects`), Codex (`~/.codex/sessions`) and OpenCode (`~/.local/share/opencode/opencode.db`, read only) sessions in `Data/history.db` (SQLite with full-text search, 0600). The hub imports new and changed sessions when history is turned on, when it starts, and every 5 minutes. While history is on, every agent gets three tools from the hub itself: `history_search` (full-text, by agent or project), `history_list` and `history_get` (a session's messages, a page at a time). Messages are kept as typed; tool calls and their results are shortened, and thinking isn't kept. `history exclude FOLDER` leaves a project out and drops what was kept of it; `history disable --delete` turns it off and deletes the database. The agents' own transcripts are never changed.
+
+### Switching agents: `hub claude`, `hub codex`, `hub opencode`
+
+`mcp-hub link` adds a short `hub` command (`~/.local/bin/hub`). `hub claude`, `hub codex` and `hub opencode` start that agent, passing on any other arguments, and resume a session from any of the three:
+
+```
+hub codex -c              the latest session in this folder, whichever agent it was in
+hub claude -r             pick from this folder's sessions (--all for every folder)
+hub opencode -r sitemap   search them; one match resumes it
+hub claude -r ID          a session by id
+```
+
+A session from the same agent resumes the agent's own way (`claude --resume`, `codex resume`, `opencode --session`), in the session's folder. A session from another agent starts a new session with the conversation so far as its first prompt: the first request (or the latest summary of earlier parts), then as much of the end as fits in about 60,000 characters, with tool calls shortened. The agent can read the rest with `history_get`. `--print-prompt` prints that prompt instead.
 
 ## Protocol
 
@@ -76,6 +89,8 @@ mcp-hub config             where things live; config client-metadata URL prints 
 mcp-hub daemon             run the hub in the foreground (--take-over replaces a running hub)
 mcp-hub http               serve the hub over Streamable HTTP too: http enable [--port N] [--socket=false] [--public], disable, token
 mcp-hub history            searchable session history: history enable|disable [--delete], exclude, import, search, list, show
+mcp-hub claude|codex|opencode   start an agent, or resume any agent's session in it (-r [ID|WORDS], -c, --all)
+mcp-hub link               add the short `hub` command (~/.local/bin/hub); --remove takes it away
 ```
 
 `AGENT` is `claude-code`, `codex`, `claude-desktop`, `cursor` or `vscode`. Claude Code and Codex are changed through their own CLIs; Claude Desktop, Cursor and VS Code through their JSON config files (only the servers, keeping everything else; a VS Code file with comments isn't rewritten). Each agent's config is backed up first, in `Data/backups/`.
