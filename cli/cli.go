@@ -186,6 +186,7 @@ func NewCommand(o Options) *cobra.Command {
 	root.AddCommand(
 		a.daemonCmd(), a.startCmd(), a.stopCmd(), a.statusCmd(), a.serversCmd(),
 		a.sessionsCmd(), a.skillsCmd(), a.importCmd(), a.agentsCmd(), a.configCmd(), a.httpCmd(),
+		a.historyCmd(),
 	)
 	if o.LaunchAgentLabel != "" {
 		root.AddCommand(a.installCmd(), a.uninstallCmd())
