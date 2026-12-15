@@ -189,8 +189,12 @@ func (a *app) historyCmd() *cobra.Command {
 				return err
 			}
 			a.reloadHub()
+			skillErr := a.installResumeSkill()
 			rep, err := a.historyReport()
-			rep.Message = "Session history is on"
+			rep.Message = "Session history is on; /hub-resume ($hub-resume in Codex) loads a session from any agent"
+			if skillErr != nil {
+				rep.Message += fmt.Sprintf(" (but the hub-resume skill couldn't be installed: %v)", skillErr)
+			}
 			if rep.Hub == nil {
 				rep.Message += fmt.Sprintf("; the hub imports sessions while it runs (or run `%s history import`)", a.command())
 			}
@@ -212,6 +216,9 @@ func (a *app) historyCmd() *cobra.Command {
 				return err
 			}
 			a.reloadHub()
+			if err := a.removeResumeSkill(); err != nil {
+				fmt.Fprintf(os.Stderr, "can't remove the hub-resume skill: %v\n", err)
+			}
 			msg := "Session history is off; what was kept stays until you delete it (--delete)"
 			if deleteDB {
 				path := a.layout().HistoryFile()

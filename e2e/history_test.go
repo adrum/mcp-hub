@@ -34,9 +34,16 @@ func TestSessionHistory(t *testing.T) {
 		t.Fatal("history tools served while history is off")
 	}
 
+	os.MkdirAll(filepath.Join(e.userHome(), ".config", "opencode"), 0o755)
 	rep := e.cli("history", "enable")
 	if rep["enabled"] != true {
 		t.Fatalf("enable: %v", rep)
+	}
+	// The hub-resume skill reaches every agent; OpenCode gets a command.
+	for _, p := range []string{".claude/skills/hub-resume/SKILL.md", ".agents/skills/hub-resume/SKILL.md", ".config/opencode/commands/hub-resume.md"} {
+		if _, err := os.Stat(filepath.Join(e.userHome(), p)); err != nil {
+			t.Errorf("%s: %v (%v)", p, err, rep)
+		}
 	}
 	waitFor(t, "the history tools", func() bool { return slices.Contains(s.toolNames(), "history_search") })
 	rep = e.cli("history", "import")
@@ -57,6 +64,16 @@ func TestSessionHistory(t *testing.T) {
 	r = s.call("history_get", map[string]any{"id": "11111111-2222-3333-4444-555555555555"})
 	if isError(r) || !strings.Contains(text(t, r), "now reads runes") {
 		t.Fatalf("history_get: %v", r)
+	}
+	r = s.call("history_resume", map[string]any{"id": "11111111-2222-3333-4444-555555555555"})
+	if isError(r) || !strings.Contains(text(t, r), "I'm continuing a session I had with Claude Code") || !strings.Contains(text(t, r), "unicode quotes") {
+		t.Fatalf("history_resume: %v", r)
+	}
+	if r = s.call("history_list", map[string]any{"folder": "/work"}); !strings.Contains(text(t, r), "11111111") {
+		t.Errorf("history_list in /work: %v", r)
+	}
+	if r = s.call("history_list", map[string]any{"folder": "/work/ap"}); strings.Contains(text(t, r), "11111111") {
+		t.Errorf("history_list in /work/ap matched /work/app: %v", r)
 	}
 	r = s.call("history_list", map[string]any{"agent": "codex"})
 	if isError(r) || !strings.Contains(text(t, r), "No sessions") {
@@ -88,6 +105,11 @@ func TestSessionHistory(t *testing.T) {
 		t.Fatalf("disable: %v", rep)
 	}
 	waitFor(t, "the history tools to go", func() bool { return !slices.Contains(s.toolNames(), "history_search") })
+	for _, p := range []string{".claude/skills/hub-resume", ".agents/skills/hub-resume", ".config/opencode/commands/hub-resume.md"} {
+		if _, err := os.Lstat(filepath.Join(e.userHome(), p)); err == nil {
+			t.Errorf("%s is still there after disable", p)
+		}
+	}
 	rep = e.cli("history", "disable", "--delete")
 	if _, err := os.Stat(rep["database"].(string)); !os.IsNotExist(err) || rep["stats"] != nil {
 		t.Errorf("--delete left the database: %v", err)
