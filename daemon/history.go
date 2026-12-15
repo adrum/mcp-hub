@@ -13,6 +13,9 @@ import (
 	"github.com/adrum/mcp-hub/protocol"
 )
 
+// historyResumeBudget is how much of a session history_resume returns.
+const historyResumeBudget = 60_000
+
 // historyEvery is how often the hub imports new sessions while history is on.
 var historyEvery = 5 * time.Minute
 
@@ -144,7 +147,8 @@ func (h *Hub) historyStatus() *protocol.HistoryStatus {
 
 const historyInstructions = "Search the person's past agent sessions (Claude Code, Codex and OpenCode), " +
 	"kept by %s: history_search finds sessions by what was said in them, history_list " +
-	"shows the latest, and history_get reads one. Use them when the person refers to " +
+	"shows the latest (pass folder to keep to this project), history_resume loads one into this " +
+	"conversation to continue it, and history_get reads one in full. Use them when the person refers to " +
 	"earlier work (\"like we did last week\", \"that bug we fixed\") or to pick up a session " +
 	"where it left off. Tool calls and their results are kept shortened."
 
@@ -157,6 +161,7 @@ var historyTools = []map[string]any{
 			"query":   map[string]any{"type": "string", "description": "What to look for."},
 			"agent":   map[string]any{"type": "string", "enum": []any{history.ClaudeCode, history.Codex, history.OpenCode}, "description": "Only this agent's sessions."},
 			"project": map[string]any{"type": "string", "description": "Only sessions in a project folder whose path contains this."},
+			"folder":  map[string]any{"type": "string", "description": "Only sessions in this folder or below it (pass your working directory for this project's sessions)."},
 			"limit":   map[string]any{"type": "integer", "description": "Most sessions to return (default 20)."},
 		}},
 		"annotations": map[string]any{"readOnlyHint": true},
@@ -168,7 +173,17 @@ var historyTools = []map[string]any{
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 			"agent":   map[string]any{"type": "string", "enum": []any{history.ClaudeCode, history.Codex, history.OpenCode}},
 			"project": map[string]any{"type": "string", "description": "Only sessions in a project folder whose path contains this."},
+			"folder":  map[string]any{"type": "string", "description": "Only sessions in this folder or below it (pass your working directory for this project's sessions)."},
 			"limit":   map[string]any{"type": "integer", "description": "Most sessions to return (default 50)."},
+		}},
+		"annotations": map[string]any{"readOnlyHint": true},
+	},
+	{
+		"name":        "history_resume",
+		"title":       "Load a past session",
+		"description": "Load a past session (from any agent) into this conversation to continue it: returns the conversation so far, condensed to fit (the first request or latest summary, then as much of the end as fits; tool calls shortened, their output left out). Pass the id from history_list or history_search.",
+		"inputSchema": map[string]any{"type": "object", "required": []any{"id"}, "properties": map[string]any{
+			"id": map[string]any{"type": "string", "description": "The session's id (agent:session) or the agent's own session id."},
 		}},
 		"annotations": map[string]any{"readOnlyHint": true},
 	},
@@ -226,7 +241,7 @@ func (h *Hub) historyTool(name string, args map[string]any) (string, map[string]
 	}
 	str := func(k string) string { v, _ := args[k].(string); return strings.TrimSpace(v) }
 	num := func(k string) int { v, _ := args[k].(float64); return int(v) }
-	f := history.Filter{Agent: str("agent"), Project: str("project"), Limit: num("limit")}
+	f := history.Filter{Agent: str("agent"), Project: str("project"), Under: str("folder"), Limit: num("limit")}
 	switch name {
 	case "history_search":
 		hits, err := d.Search(str("query"), f)
@@ -255,6 +270,13 @@ func (h *Hub) historyTool(name string, args map[string]any) (string, map[string]
 			writeSessionLine(&b, x)
 		}
 		return b.String(), map[string]any{"sessions": list}, nil
+	case "history_resume":
+		t, err := d.Get(str("id"), 0, 1<<30)
+		if err != nil {
+			return "", nil, err
+		}
+		text := history.Handoff(t, historyResumeBudget, true)
+		return text, map[string]any{"id": t.ID, "agent": t.Agent, "project": t.Project, "title": t.Title}, nil
 	case "history_get":
 		limit := num("limit")
 		if limit <= 0 {
