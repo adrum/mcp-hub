@@ -1,7 +1,7 @@
 // Package agents reads and changes the MCP servers agents are configured
 // with. Claude Code and Codex are changed through their own CLIs (`claude
 // mcp`, `codex mcp`), so their config files are only ever written by them;
-// Claude Desktop, Cursor and VS Code have no such CLI, so their JSON files
+// Claude Desktop, Cursor, VS Code and OpenCode have no such CLI, so their JSON files
 // are edited (see files.go). A copy of the config is kept before each
 // change.
 package agents
@@ -28,6 +28,7 @@ const (
 	ClaudeDesktop = "claude-desktop"
 	Cursor        = "cursor"
 	VSCode        = "vscode"
+	OpenCode      = "opencode"
 )
 
 // AppName names the app in messages ("MCP Hub"; an embedding app sets its
@@ -35,7 +36,7 @@ const (
 var AppName = protocol.DefaultAppName
 
 // IDs lists the agent ids, for help text.
-const IDs = "claude-code|codex|claude-desktop|cursor|vscode"
+const IDs = "claude-code|codex|claude-desktop|cursor|vscode|opencode"
 
 // Server is one MCP server in an agent's config.
 type Server = protocol.AgentServer
@@ -67,12 +68,14 @@ func Get(id string) (Agent, error) {
 		return cursor, nil
 	case VSCode, "code":
 		return vscode, nil
+	case OpenCode:
+		return openCode, nil
 	}
 	return nil, fmt.Errorf("unknown agent %q (%s)", id, strings.ReplaceAll(IDs, "|", ", "))
 }
 
 // All agents MCP Hub knows.
-func All() []Agent { return []Agent{claudeCode{}, codex{}, claudeDesktop, cursor, vscode} }
+func All() []Agent { return []Agent{claudeCode{}, codex{}, claudeDesktop, cursor, vscode, openCode} }
 
 func find(name string, candidates ...string) string {
 	home := config.Home()

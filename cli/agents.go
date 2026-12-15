@@ -134,7 +134,7 @@ func (a *app) agentsCmd() *cobra.Command {
 		Use:   "agents",
 		Short: "Connect agents to the hub and manage their own MCP servers",
 		Long: "Show the command any stdio MCP client runs to use the hub, and whether each agent\n" +
-			"(Claude Code, Codex, Claude Desktop, Cursor, VS Code) has it. `agents servers` lists and changes the MCP servers they run themselves.",
+			"(Claude Code, Codex, Claude Desktop, Cursor, VS Code, OpenCode) has it. `agents servers` lists and changes the MCP servers they run themselves.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			rep := protocol.AgentsReport{Command: a.ShimCommand, Agents: []protocol.AgentInfo{}}

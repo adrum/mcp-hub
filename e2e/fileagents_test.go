@@ -190,3 +190,41 @@ func TestAgentServersMoveKeep(t *testing.T) {
 		t.Fatal("backed up a config it didn't change")
 	}
 }
+
+// OpenCode keeps its servers under "mcp", with the command as one list.
+func TestOpenCodeAgent(t *testing.T) {
+	e := newEnv(t)
+	bin := filepath.Join(e.userHome(), ".opencode", "bin", "opencode")
+	writeJSONFile(t, bin, "")
+	file := filepath.Join(e.userHome(), ".config", "opencode", "opencode.json")
+	writeJSONFile(t, file, `{"$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "tools": {"type": "local", "command": ["`+fakeBin+`", "--name", "tools"], "environment": {"K": "v"}},
+    "docs": {"type": "remote", "url": "https://example.com/mcp", "enabled": false}
+  },
+  "provider": {}}`)
+	s := agentServers(e, "opencode")
+	if s["tools"]["command"] != fakeBin || dig(s["tools"], "args", 1) != "tools" || dig(s["tools"], "env", "K") != "v" || s["docs"]["transport"] != "http" || s["docs"]["enabled"] != false {
+		t.Fatal(s)
+	}
+	if r := e.cli("agents", "servers", "add", "opencode", "echo", "--", "/bin/echo", "hi"); r["error"] != nil {
+		t.Fatal(r)
+	}
+	var doc map[string]any
+	b, _ := os.ReadFile(file)
+	json.Unmarshal(b, &doc)
+	if got := dig(doc, "mcp", "echo"); got == nil || dig(got, "type") != "local" || dig(got, "command", 1) != "hi" || doc["provider"] == nil {
+		t.Fatalf("opencode.json = %s", b)
+	}
+	// Connecting OpenCode to the hub adds the hub as a local server.
+	if r := e.cli("agents", "add", "opencode"); r["exitError"] != nil {
+		t.Fatal(r)
+	}
+	b, _ = os.ReadFile(file)
+	doc = nil
+	json.Unmarshal(b, &doc)
+	hub := dig(doc, "mcp", "mcp-hub")
+	if hub == nil || dig(hub, "type") != "local" || dig(hub, "command", 0) == nil {
+		t.Fatalf("hub entry: %s", b)
+	}
+}

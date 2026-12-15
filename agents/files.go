@@ -31,6 +31,9 @@ type fileFormat struct {
 	remote bool
 	// remoteHint says where the agent adds remote servers instead.
 	remoteHint string
+	// opencode: entries are OpenCode's ({"type": "local", "command":
+	// [cmd, args...], "environment": {}} or {"type": "remote", "url"}).
+	opencode bool
 }
 
 type fileAgent struct{ f fileFormat }
@@ -69,6 +72,10 @@ func (a fileAgent) List() ([]Server, error) {
 			continue
 		}
 		s := Server{Name: name, Enabled: true, Scope: "user"}
+		if a.f.opencode {
+			out = append(out, openCodeServer(s, cfg))
+			continue
+		}
 		s.Transport, _ = cfg["type"].(string)
 		s.Command, _ = cfg["command"].(string)
 		s.URL, _ = cfg["url"].(string)
@@ -123,6 +130,9 @@ func (a fileAgent) Add(s Server) error {
 		if s.Cwd != "" {
 			def["cwd"] = s.Cwd
 		}
+	}
+	if a.f.opencode {
+		def = openCodeEntry(s)
 	}
 	b, err := json.Marshal(def)
 	if err != nil {
@@ -180,6 +190,57 @@ func (a fileAgent) edit(change func(*object) error) error {
 	}
 	out.WriteByte('\n')
 	return writeFile(path, out.Bytes())
+}
+
+// openCodeServer reads one of OpenCode's entries.
+func openCodeServer(s Server, cfg map[string]any) Server {
+	s.Transport = "stdio"
+	if t, _ := cfg["type"].(string); t == "remote" {
+		s.Transport = "http"
+	}
+	s.URL, _ = cfg["url"].(string)
+	if cmd, ok := cfg["command"].([]any); ok && len(cmd) > 0 {
+		s.Command = fmt.Sprint(cmd[0])
+		for _, x := range cmd[1:] {
+			s.Args = append(s.Args, fmt.Sprint(x))
+		}
+	}
+	s.Env = strMap(cfg["environment"])
+	s.Headers = strMap(cfg["headers"])
+	if e, ok := cfg["enabled"].(bool); ok && !e {
+		s.Enabled = false
+	}
+	return s
+}
+
+// openCodeEntry is a server as OpenCode's config holds it.
+func openCodeEntry(s Server) map[string]any {
+	if s.Transport != "" && s.Transport != "stdio" {
+		def := map[string]any{"type": "remote", "url": s.URL, "enabled": true}
+		if len(s.Headers) > 0 {
+			def["headers"] = s.Headers
+		}
+		return def
+	}
+	def := map[string]any{"type": "local", "command": append([]string{s.Command}, s.Args...), "enabled": true}
+	if len(s.Env) > 0 {
+		def["environment"] = s.Env
+	}
+	return def
+}
+
+// openCodeConfig is OpenCode's global config file (opencode.jsonc when
+// that's the one there).
+func openCodeConfig() string {
+	dir := os.Getenv("XDG_CONFIG_HOME")
+	if dir == "" {
+		dir = filepath.Join(config.Home(), ".config")
+	}
+	dir = filepath.Join(dir, "opencode")
+	if _, err := os.Stat(filepath.Join(dir, "opencode.jsonc")); err == nil {
+		return filepath.Join(dir, "opencode.jsonc")
+	}
+	return filepath.Join(dir, "opencode.json")
 }
 
 // writeFile replaces path atomically, keeping its permissions.
@@ -389,5 +450,14 @@ var (
 		key:    "servers",
 		typed:  true,
 		remote: true,
+	}}
+	openCode = fileAgent{fileFormat{
+		id: OpenCode, name: "OpenCode",
+		apps: []string{filepath.Join(config.Home(), ".opencode", "bin", "opencode"), filepath.Join(config.Home(), ".local", "bin", "opencode"),
+			"/opt/homebrew/bin/opencode", "/usr/local/bin/opencode"},
+		file:     openCodeConfig,
+		key:      "mcp",
+		remote:   true,
+		opencode: true,
 	}}
 )
