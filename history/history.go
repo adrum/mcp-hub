@@ -1,5 +1,5 @@
 // Package history keeps a searchable copy of agents' sessions: it imports
-// the transcripts Claude Code and Codex write (which they delete after a
+// the transcripts Claude Code, Codex and OpenCode write (which they delete after a
 // while) into a private SQLite database with a full-text index, so any
 // agent can find what was worked out in another, through the hub, long
 // after. It's opt-in (the config's history section).
@@ -89,7 +89,27 @@ func Open(path string) (*DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("can't set up %s: %w", path, err)
 	}
+	if err := reparse(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &DB{db: db}, nil
+}
+
+// parserVersion changes when imports keep something new or differently;
+// sessions imported by an older parser are read again at the next import.
+const parserVersion = 2
+
+func reparse(db *sql.DB) error {
+	var v int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil || v >= parserVersion {
+		return err
+	}
+	if _, err := db.Exec(`UPDATE sessions SET file_size = -2, file_mtime = -2`); err != nil {
+		return err
+	}
+	_, err := db.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, parserVersion))
+	return err
 }
 
 func (d *DB) Close() error { return d.db.Close() }
@@ -209,7 +229,9 @@ func (d *DB) Stats(path string) (Stats, error) {
 type Filter struct {
 	Agent   string `json:"agent,omitempty"`
 	Project string `json:"project,omitempty"` // a path, or part of one
-	Limit   int    `json:"limit,omitempty"`
+	// Under is a folder: only sessions in it or below it.
+	Under string `json:"under,omitempty"`
+	Limit int    `json:"limit,omitempty"`
 }
 
 // where narrows to sessions with messages (the rest are files that were
@@ -223,6 +245,11 @@ func (f Filter) where(args *[]any) string {
 	if f.Project != "" {
 		w = append(w, "s.project LIKE ?")
 		*args = append(*args, "%"+f.Project+"%")
+	}
+	if f.Under != "" {
+		under := strings.TrimRight(f.Under, "/")
+		w = append(w, "(s.project = ? OR substr(s.project, 1, ?) = ?)")
+		*args = append(*args, under, len(under)+1, under+"/")
 	}
 	return " AND " + strings.Join(w, " AND ")
 }

@@ -94,7 +94,7 @@ func (a *app) printHistory(rep historyReport) error {
 
 func byAgent(m map[string]int) string {
 	var parts []string
-	for _, a := range []string{history.ClaudeCode, history.Codex} {
+	for _, a := range []string{history.ClaudeCode, history.Codex, history.OpenCode} {
 		if m[a] > 0 {
 			parts = append(parts, fmt.Sprintf("%s %d", a, m[a]))
 		}
@@ -155,7 +155,7 @@ func (a *app) historyCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "history",
 		Short: "Keep a searchable copy of agent sessions (off unless enabled)",
-		Long: "Keep a searchable copy of Claude Code and Codex sessions in a local database, so any\n" +
+		Long: "Keep a searchable copy of Claude Code, Codex and OpenCode sessions in a local database, so any\n" +
 			"agent can find earlier work through the hub's history_search, history_list and\n" +
 			"history_get tools, and you can with the commands below. Off unless enabled; the\n" +
 			"hub imports new sessions every few minutes while it's on. Tool calls and their\n" +
@@ -283,7 +283,7 @@ func (a *app) historyCmd() *cobra.Command {
 
 	var f history.Filter
 	filterFlags := func(c *cobra.Command, def int) {
-		c.Flags().StringVar(&f.Agent, "agent", "", "only this agent's sessions ("+history.ClaudeCode+" or "+history.Codex+")")
+		c.Flags().StringVar(&f.Agent, "agent", "", "only this agent's sessions ("+history.ClaudeCode+", "+history.Codex+" or "+history.OpenCode+")")
 		c.Flags().StringVar(&f.Project, "project", "", "only sessions in a folder whose path contains this")
 		c.Flags().IntVar(&f.Limit, "limit", def, "most sessions to show")
 	}

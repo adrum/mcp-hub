@@ -357,7 +357,7 @@ fn history_rows(l: Look, st: &State) -> Vec<El> {
         l,
         "Keep a searchable history of agent sessions",
         Some(
-            "Copies Claude Code and Codex sessions into a database on this Mac, so any agent can find earlier work with the hub's history_search tool. Thinking isn't kept, and tool output is shortened.",
+            "Copies Claude Code, Codex and OpenCode sessions into a database on this Mac, so any agent can find earlier work with the hub's history_search tool. Thinking isn't kept, and tool output is shortened.",
         ),
         toggle,
     )];

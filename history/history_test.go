@@ -174,3 +174,52 @@ func TestMatchQuery(t *testing.T) {
 		}
 	}
 }
+
+func TestHandoff(t *testing.T) {
+	tr := &Transcript{Session: Session{ID: "claude-code:x", Agent: ClaudeCode, Project: "/work/app", Title: "parser", Ended: 1}}
+	add := func(role, kind, name, text string) {
+		tr.Messages = append(tr.Messages, Message{Seq: len(tr.Messages) + 1, Role: role, Kind: kind, Name: name, Text: text})
+	}
+	add("user", "text", "", "Fix the parser & lexer")
+	add("assistant", "tool_call", "Bash", `{"command":"go test ./... && echo ok","description":"Run the tests"}`)
+	add("tool", "tool_result", "", "FAIL lexer")
+	for i := 0; i < 5; i++ {
+		add("assistant", "tool_call", "Edit", `{"file_path":"/work/app/lexer.go"}`)
+	}
+	add("assistant", "text", "", "Fixed; next is the RSS feed.")
+	p := Handoff(tr, 10_000, true)
+	for _, want := range []string{"history_get with id claude-code:x", "Me: Fix the parser & lexer", "(3 earlier steps; Edit: /work/app/lexer.go;", "Claude Code: Fixed; next is the RSS feed."} {
+		if !strings.Contains(p, want) {
+			t.Errorf("handoff lacks %q:\n%s", want, p)
+		}
+	}
+	if g := toolGist(`{"command":"go test","description":"Run the tests"}`); g != "Run the tests" {
+		t.Errorf("toolGist = %q", g)
+	}
+	if strings.Contains(p, "FAIL lexer") {
+		t.Errorf("tool output in the handoff")
+	}
+	// Over budget: the first request and the end stay.
+	add("user", "text", "", strings.Repeat("middle ", 3000))
+	add("user", "text", "", "the last thing")
+	p = Handoff(tr, 2_000, false)
+	if !strings.Contains(p, "Fix the parser") || !strings.Contains(p, "the last thing") || !strings.Contains(p, "left out") || len(p) > 2_500 {
+		t.Errorf("trimmed handoff (%d):\n%s", len(p), p)
+	}
+	// A summary of an earlier part replaces what came before it.
+	add("user", "summary", "", "Earlier we fixed the lexer.")
+	add("user", "text", "", "now the feed")
+	p = Handoff(tr, 10_000, false)
+	if strings.Contains(p, "Fix the parser") || !strings.Contains(p, "[Summary of the earlier conversation]\nEarlier we fixed the lexer.") {
+		t.Errorf("summary anchor:\n%s", p)
+	}
+}
+
+func TestToolGistShortened(t *testing.T) {
+	if g := toolGist(`{"command":"cd ~/x && go test ./... > out","timeout":12`); g != "cd ~/x && go test ./... > out" {
+		t.Errorf("toolGist = %q", g)
+	}
+	if g := toolGist(`{"command":"echo \"hi\" and more tex`); g != `echo \"hi\" and more tex` && g != `echo "hi" and more tex` {
+		t.Errorf("cut-off toolGist = %q", g)
+	}
+}

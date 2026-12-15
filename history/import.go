@@ -136,6 +136,9 @@ func Import(d *DB, o ImportOptions) (ImportResult, error) {
 			return r, err
 		}
 	}
+	if err := importOpenCode(d, o, &r); err != nil {
+		return r, err
+	}
 	return r, nil
 }
 
@@ -204,8 +207,11 @@ func compact(v any) string {
 	if s, ok := v.(string); ok {
 		return s
 	}
-	b, _ := json.Marshal(v)
-	return string(b)
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	enc.Encode(v)
+	return strings.TrimSpace(b.String())
 }
 
 // resultText is a tool result's text: a string, or the text blocks in it.
@@ -320,8 +326,11 @@ func parseClaude(path string) (*Session, error) {
 				kind = "summary"
 			}
 			text := func(x string) string {
-				if role == "user" && kind == "text" {
+				switch {
+				case role == "user" && kind == "text":
 					return claudeUserText(x)
+				case kind == "summary":
+					return strings.TrimSpace(reminderRe.ReplaceAllString(x, ""))
 				}
 				return x
 			}

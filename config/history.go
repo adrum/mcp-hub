@@ -6,7 +6,7 @@ import (
 )
 
 // HistoryConfig is the "history" section: whether the hub keeps a
-// searchable copy of agent sessions (Claude Code and Codex transcripts),
+// searchable copy of agent sessions (Claude Code, Codex and OpenCode sessions),
 // off unless enabled, and project folders (or globs) to leave out.
 type HistoryConfig struct {
 	Enabled bool     `json:"enabled"`

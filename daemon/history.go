@@ -142,7 +142,7 @@ func (h *Hub) historyStatus() *protocol.HistoryStatus {
 
 // MARK: tools
 
-const historyInstructions = "Search the person's past agent sessions (Claude Code and Codex), " +
+const historyInstructions = "Search the person's past agent sessions (Claude Code, Codex and OpenCode), " +
 	"kept by %s: history_search finds sessions by what was said in them, history_list " +
 	"shows the latest, and history_get reads one. Use them when the person refers to " +
 	"earlier work (\"like we did last week\", \"that bug we fixed\") or to pick up a session " +
@@ -155,7 +155,7 @@ var historyTools = []map[string]any{
 		"description": "Full-text search across past agent sessions. Returns the best-matching sessions (newest first among equals), each with the passage that matched. Words are matched with stemming; use \"quotes\" for a phrase, OR, or word* for a prefix.",
 		"inputSchema": map[string]any{"type": "object", "required": []any{"query"}, "properties": map[string]any{
 			"query":   map[string]any{"type": "string", "description": "What to look for."},
-			"agent":   map[string]any{"type": "string", "enum": []any{history.ClaudeCode, history.Codex}, "description": "Only this agent's sessions."},
+			"agent":   map[string]any{"type": "string", "enum": []any{history.ClaudeCode, history.Codex, history.OpenCode}, "description": "Only this agent's sessions."},
 			"project": map[string]any{"type": "string", "description": "Only sessions in a project folder whose path contains this."},
 			"limit":   map[string]any{"type": "integer", "description": "Most sessions to return (default 20)."},
 		}},
@@ -166,7 +166,7 @@ var historyTools = []map[string]any{
 		"title":       "List recent sessions",
 		"description": "The most recent past agent sessions, newest first.",
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
-			"agent":   map[string]any{"type": "string", "enum": []any{history.ClaudeCode, history.Codex}},
+			"agent":   map[string]any{"type": "string", "enum": []any{history.ClaudeCode, history.Codex, history.OpenCode}},
 			"project": map[string]any{"type": "string", "description": "Only sessions in a project folder whose path contains this."},
 			"limit":   map[string]any{"type": "integer", "description": "Most sessions to return (default 50)."},
 		}},
