@@ -134,6 +134,9 @@ struct State {
     confirm_uninstall: bool,
     agents: Option<Value>,
     login: Option<bool>,
+    /// `history`: whether session history is on, and what it holds.
+    history: Option<Value>,
+    confirm_history_delete: bool,
     /// `agents servers`: each agent's own MCP servers.
     agent_servers: Option<Value>,
     agent_edit: Option<AgentEdit>,
@@ -2185,6 +2188,7 @@ fn open_settings() {
         }
         w.open();
         w.focus();
+        w.update(|st, _| settings::load_history(st));
     }
 }
 
@@ -2236,6 +2240,8 @@ fn new_state(me: AppHandle<State>) -> State {
         show_in: settings::show_in(),
         confirm_uninstall: false,
         agents: None,
+        history: None,
+        confirm_history_delete: false,
         agent_servers: None,
         agent_edit: None,
         agent_removing: None,
@@ -2286,7 +2292,14 @@ fn main() {
         status_item::set_state(b(&snap, &["status", "running"]), n(&snap, &["status", "up"]) as usize, n(&snap, &["status", "sessions"]) as usize);
         for h in &handles {
             let snap = snap.clone();
-            h.update(move |st, _| st.snap = snap);
+            h.update(move |st, _| {
+                // The hub's import moved on: read what history holds again.
+                let changed = st.snap["status"]["history"] != snap["status"]["history"];
+                st.snap = snap;
+                if changed && st.history.is_some() {
+                    settings::load_history(st);
+                }
+            });
         }
     });
 

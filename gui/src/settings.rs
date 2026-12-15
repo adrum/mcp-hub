@@ -296,6 +296,144 @@ fn skills_store_row(l: Look, st: &State) -> El {
     )
 }
 
+/// Read `history` again (whether it's on, and what it holds).
+pub fn load_history(st: &mut State) {
+    run(st, "history-load", args(&["history"]), |st, _, r| {
+        if let Ok(v) = r {
+            st.history = Some(v);
+        }
+    });
+}
+
+/// A count with thousands separators.
+fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn megabytes(bytes: u64) -> String {
+    if bytes >= 1 << 30 { format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64) } else { format!("{} MB", bytes.div_ceil(1 << 20)) }
+}
+
+fn ago(unix: u64) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let secs = now.saturating_sub(unix);
+    match secs {
+        0..60 => "just now".into(),
+        60..3600 => format!("{} min ago", secs / 60),
+        3600..86400 => plural(secs / 3600, "hour ago", "hours ago"),
+        _ => plural(secs / 86400, "day ago", "days ago"),
+    }
+}
+
+/// Session history: off unless turned on; then what's kept, and Import Now.
+fn history_rows(l: Look, st: &State) -> Vec<El> {
+    let p = l.p;
+    let Some(h) = st.history.as_ref() else {
+        return vec![form_row(l, "Keep a searchable history of agent sessions", None, spinner(p, 16.0))];
+    };
+    let on = b(h, &["enabled"]);
+    let toggle = if st.busy.contains("history-toggle") {
+        spinner(p, 16.0)
+    } else {
+        switch(p, on).label("Keep a searchable history of agent sessions").on_press(move |st: &mut State| {
+            run(st, "history-toggle", args(&["history", if on { "disable" } else { "enable" }]), |st, tx, r| match r {
+                Ok(v) => {
+                    toast(st, tx, cli::message(&v, "Changed"), false);
+                    st.history = Some(v);
+                }
+                Err(e) => toast(st, tx, e, true),
+            });
+        })
+    };
+    let mut rows = vec![form_row(
+        l,
+        "Keep a searchable history of agent sessions",
+        Some(
+            "Copies Claude Code and Codex sessions into a database on this Mac, so any agent can find earlier work with the hub's history_search tool. Thinking isn't kept, and tool output is shortened.",
+        ),
+        toggle,
+    )];
+    let stats = h.get("stats").filter(|v| v.is_object());
+    let importing = b(h, &["hub", "importing"]) || st.busy.contains("history-import");
+    if on || stats.is_some() {
+        let kept = match stats {
+            Some(v) => format!(
+                "{} · {} messages · {}",
+                plural(n(v, &["sessions"]), "session", "sessions"),
+                thousands(n(v, &["messages"])),
+                megabytes(n(v, &["bytes"]))
+            ),
+            None => "Nothing yet".into(),
+        };
+        let mut caption = tilde(s(h, &["database"]));
+        if importing {
+            caption = format!("Importing… · {caption}");
+        } else if n(h, &["hub", "lastImport"]) > 0 {
+            caption = format!("Last import {} · {caption}", ago(n(h, &["hub", "lastImport"])));
+        }
+        let error = s(h, &["hub", "error"]);
+        if !error.is_empty() {
+            caption = format!("{error} · {caption}");
+        }
+        let excluded: Vec<&str> = list(h, &["exclude"]).iter().filter_map(Value::as_str).collect();
+        if !excluded.is_empty() {
+            caption = format!("{caption} · leaves out {}", excluded.iter().map(|e| tilde(e)).collect::<Vec<_>>().join(", "));
+        }
+        let action = if importing {
+            spinner(p, 16.0)
+        } else if on {
+            button(p, "Import Now", false).on_press(|st: &mut State| {
+                run(st, "history-import", args(&["history", "import"]), |st, tx, r| match r {
+                    Ok(v) => {
+                        toast(st, tx, cli::message(&v, "Imported"), false);
+                        st.history = Some(v);
+                    }
+                    Err(e) => toast(st, tx, e, true),
+                });
+            })
+        } else {
+            el()
+        };
+        rows.push(form_row(l, &kept, Some(&caption), action));
+    }
+    if stats.is_some() {
+        let delete = if st.confirm_history_delete {
+            row()
+                .gap(6.0)
+                .child(button(p, "Cancel", false).on_press(|st: &mut State| st.confirm_history_delete = false))
+                .child(danger_button(p, "Delete").on_press(|st: &mut State| {
+                    st.confirm_history_delete = false;
+                    run(st, "history-delete", args(&["history", "disable", "--delete"]), |st, tx, r| match r {
+                        Ok(v) => {
+                            toast(st, tx, cli::message(&v, "Deleted"), false);
+                            st.history = Some(v);
+                        }
+                        Err(e) => toast(st, tx, e, true),
+                    });
+                }))
+        } else if st.busy.contains("history-delete") {
+            spinner(p, 16.0)
+        } else {
+            button(p, "Delete History…", false).on_press(|st: &mut State| st.confirm_history_delete = true)
+        };
+        rows.push(form_row(
+            l,
+            "Delete the history",
+            Some("Turns session history off and deletes the database. Your agents' own transcripts aren't touched."),
+            delete,
+        ));
+    }
+    rows
+}
+
 fn general(l: Look, st: &State) -> El {
     let p = l.p;
     let status = &st.snap["status"];
@@ -448,6 +586,7 @@ fn general(l: Look, st: &State) -> El {
         .child(section(l, "Appearance", vec![presence_choice(l, st.show_in)]))
         .child(section(l, "Startup", startup))
         .child(section(l, "Skills", vec![skills_store_row(l, st)]))
+        .child(section(l, "Session History", history_rows(l, st)))
         .child(section(l, "Hub", hub))
         .child(section(
             l,
@@ -914,6 +1053,9 @@ fn toolbar(l: Look, st: &State) -> El {
                     st.settings_tab = tab;
                     if tab == Tab::Agents {
                         load_agents(st);
+                    }
+                    if tab == Tab::General {
+                        load_history(st);
                     }
                 }),
         );
