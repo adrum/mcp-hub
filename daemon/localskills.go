@@ -322,7 +322,10 @@ func scanSkills(roots []string) *LocalSkills {
 				logf("mcp-hub: skipping skill %s: %v", path, err)
 				continue
 			}
-			if _, dup := out.Skills[skill.Name]; dup {
+			if prev, dup := out.Skills[skill.Name]; dup {
+				if prev.Dir == skill.Dir {
+					continue // the same folder, reached by a link too
+				}
 				logf("mcp-hub: skill %s in %s has the same name as one found earlier; skipped", skill.Name, path)
 				continue
 			}

@@ -359,6 +359,9 @@ type InstalledSkill struct {
 	// Managed: its files live in this hub's store and agents get symlinks,
 	// which `skills set` turns on and off per agent.
 	Managed bool `json:"managed"`
+	// Linkable: an app's skill (Xcode's) that isn't managed, yet `skills
+	// set` links and serves it the same way.
+	Linkable bool `json:"linkable,omitempty"`
 	// Store is "this" for a managed skill, "other" for one whose links lead
 	// into another MCP Hub's store (Path is where): `skills manage` moves
 	// it into this one and relinks.
@@ -378,7 +381,8 @@ type InstalledSkill struct {
 	// can manage it.
 	Copies *SkillCopies `json:"copies,omitempty"`
 	// Kind: "source" (installed from a source, updatable), "app" (a link to
-	// an app's bundled skill) or "local" (put there by hand).
+	// an app's bundled skill, or one Xcode ships) or "local" (put there by
+	// hand).
 	Kind       string `json:"kind"`
 	Source     string `json:"source,omitempty"`
 	SourceType string `json:"sourceType,omitempty"`

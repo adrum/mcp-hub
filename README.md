@@ -62,6 +62,8 @@ mcp-hub skills store npx                                # or hub: where installe
 mcp-hub skills remove some-skill
 ```
 
+The skills Apple ships with Xcode 27 are listed too, as `app` skills. They're off until you turn them on with `skills set` (Claude Code, agents, hub). mcp-hub keeps a copy and refreshes it when Xcode changes, so the links survive updates.
+
 The hub also serves skills to every agent over MCP (Skills over MCP, SEP-2640, matching Reusser's ai-hub): installed skills, any other skill folders you add (`skills folders add`), and the skills your servers offer, passed through under `skill://<server>.connector/`. Turn any of them off with `skills disable <name>` or `skills disable <server>/<name>`.
 
 ## The Mac app

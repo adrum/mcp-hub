@@ -126,6 +126,10 @@ func (a *app) skillsHome() skills.Home {
 	h := a.baseSkillsHome()
 	if cfg, err := config.Load(a.layout().ConfigFile); err == nil {
 		h = h.WithStore(cfg.SkillsStore)
+		cfg.BuiltinSkillFolders = a.BuiltinSkillFolders
+		for _, d := range cfg.AllSkillFolders() {
+			h.Folders = append(h.Folders, config.Expand(d, a.layout().BaseDir()))
+		}
 	}
 	return h
 }

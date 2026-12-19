@@ -34,7 +34,7 @@ func (a *app) serveSkill(h skills.Home, name string, on bool) error {
 			found = &list[i]
 		}
 	}
-	if found != nil && found.Managed {
+	if found != nil && (found.Managed || found.Linkable) {
 		return a.setServed(name, on)
 	}
 	if cfg, err := config.Load(a.layout().ConfigFile); err == nil {
@@ -126,6 +126,17 @@ func (a *app) skillAddCmd() *cobra.Command {
 					return errors.New("nothing installed")
 				}
 			}
+			// Serving an Xcode skill by this name was never meant for the
+			// person's own.
+			var servedApps []string
+			if cfg, err := config.Load(a.layout().ConfigFile); err == nil {
+				list, _ := skills.List(h, cfg.SkillServed, nil)
+				for _, s := range list {
+					if s.Linkable && s.Hub {
+						servedApps = append(servedApps, s.Name)
+					}
+				}
+			}
 			res, err := skills.Add(h, o)
 			if err != nil {
 				if res != nil && a.json {
@@ -139,6 +150,15 @@ func (a *app) skillAddCmd() *cobra.Command {
 					return fmt.Errorf("%v\nSkills here:%s", err, b.String())
 				}
 				return err
+			}
+			if !o.Preview && !slices.Contains(res.Agents, skills.AgentHub) {
+				for _, r := range res.Results {
+					if r.Status == "installed" && slices.Contains(servedApps, r.Name) {
+						if err := a.setServed(r.Name, false); err != nil {
+							return fmt.Errorf("installed, but the hub still serves %s: %w", r.Name, err)
+						}
+					}
+				}
 			}
 			if !o.Preview && slices.Contains(res.Agents, skills.AgentHub) {
 				for _, r := range res.Results {
@@ -537,6 +557,8 @@ func renderInstalled(w io.Writer, list []protocol.InstalledSkill, command string
 	for _, s := range list {
 		from := s.Source
 		switch {
+		case s.Linkable:
+			from = "(app: " + s.Source + ")"
 		case s.Kind == "app":
 			from = "(app)"
 		case from == "":

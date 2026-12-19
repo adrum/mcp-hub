@@ -1625,7 +1625,8 @@ fn how(p: Palette, view: SkillView, i: &Value) -> El {
         SkillView::Agents => (s(i, &["agentsFolder"]), s(i, &["agentsTarget"])),
         SkillView::Hub => return chip(p, "Served by the hub", p.green),
         SkillView::Apps => {
-            return match app_of(i) {
+            let from = app_of(i).or_else(|| b(i, &["linkable"]).then(|| s(i, &["source"]).to_string()));
+            return match from {
                 Some(app) => chip(p, &format!("From {app}"), p.secondary),
                 None => el(),
             };
@@ -1788,6 +1789,7 @@ fn installed_row(p: Palette, st: &State, i: &Value) -> El {
     let kind = s(i, &["kind"]);
     let from = match kind {
         "source" => s(i, &["source"]).to_string(),
+        "app" if b(i, &["linkable"]) => format!("shipped with {}", s(i, &["source"])),
         "app" => "bundled with an app".to_string(),
         _ => "added by hand".to_string(),
     };
@@ -1823,9 +1825,9 @@ fn installed_row(p: Palette, st: &State, i: &Value) -> El {
                 .on_press(move |st: &mut State| act(st, &format!("uninstall-{rm}"), args(&["skills", "remove", &rm, "-y"]))),
         );
     }
-    if b(i, &["managed"]) {
+    if b(i, &["managed"]) || b(i, &["linkable"]) {
         // In the npx skills layout ~/.agents/skills holds the skill itself.
-        let npx = s(&st.snap, &["skills", "storeKind"]) == "npx";
+        let npx = s(&st.snap, &["skills", "storeKind"]) == "npx" && !b(i, &["linkable"]);
         let pill = |label: &'static str, on: bool, flag: &'static str| {
             let target = name.clone();
             let key = format!("set-{name}-{flag}");

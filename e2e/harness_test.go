@@ -132,6 +132,8 @@ func (e *env) environ() []string {
 		"MCP_HUB_SOCKET_DIR="+e.socketDir(),
 		"MCP_HUB_LOG_DIR="+filepath.Join(e.root, "logs"),
 		"MCP_HUB_PRIME_WAIT_SECS=15",
+		// Not this Mac's Xcode skills.
+		"MCP_HUB_XCODE_SKILLS=off",
 		// Sign-ins go to files, never the Keychain; the sign-in page is
 		// "opened" by following its redirects.
 		"MCP_HUB_TOKEN_STORE=file",

@@ -96,7 +96,19 @@ type Options struct {
 // skillsHome is where installed skills live, with the config's store
 // setting applied.
 func (h *Hub) skillsHome() skills.Home {
-	return h.opts.skillsHome().WithStore(h.config().SkillsStore)
+	cfg := h.config()
+	home := h.opts.skillsHome().WithStore(cfg.SkillsStore)
+	for _, d := range cfg.AllSkillFolders() {
+		home.Folders = append(home.Folders, config.Expand(d, h.opts.Layout.BaseDir()))
+	}
+	return home
+}
+
+// appSkillDir says whether a skill's folder is in the hub's copy of an
+// app's skills, however it was reached (a link in a served folder, say).
+func (h *Hub) appSkillDir(s *LocalSkill) bool {
+	apps, err := filepath.EvalSymlinks(h.opts.skillsHome().XcodeSkillsDir())
+	return err == nil && filepath.Dir(s.Dir) == apps
 }
 
 // appName and command are the app's names in messages users see.
@@ -375,6 +387,9 @@ func (h *Hub) localServed(s *LocalSkill) bool {
 	if store := h.skillsHome().Store; store != "" && s.Root == store {
 		return cfg.SkillServed(s.Name)
 	}
+	if h.appSkillDir(s) {
+		return cfg.SkillServed(s.Name)
+	}
 	return true
 }
 
@@ -434,6 +449,7 @@ func (h *Hub) applyConfig(cfg *config.Config) {
 		spec config.Server
 	}
 	var changed []change
+	h.opts.skillsHome().SyncXcodeSkills()
 	h.mu.Lock()
 	for name, s := range h.servers {
 		if !wanted[name] {
@@ -461,6 +477,10 @@ func (h *Hub) applyConfig(cfg *config.Config) {
 		if dir := config.Expand(d, h.opts.Layout.BaseDir()); !slices.Contains(dirs, dir) {
 			dirs = append(dirs, dir)
 		}
+	}
+	// Last, so a skill of the person's own wins over an app's.
+	if apps := h.opts.skillsHome().XcodeSkillsDir(); apps != "" && isDir(apps) {
+		dirs = append(dirs, apps)
 	}
 	if !equalStrings(dirs, h.skillDirs) {
 		h.skillDirs = dirs
@@ -861,7 +881,7 @@ func (h *Hub) skillsReport() protocol.SkillsReport {
 	ls := h.localSkills()
 	store := h.skillsHome().Store
 	for _, n := range ls.Order {
-		if ls.Skills[n].Root == store {
+		if ls.Skills[n].Root == store || h.appSkillDir(ls.Skills[n]) {
 			continue // in Installed
 		}
 		rep.Skills = append(rep.Skills, markBuiltin(localSkillInfo(ls.Skills[n], !cfg.SkillDisabled(n)), cfg, ls.Skills[n].Root, h.opts.Layout.BaseDir()))
@@ -1262,4 +1282,9 @@ func (h *Hub) catalogStale() bool {
 		}
 	}
 	return false
+}
+
+func isDir(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && fi.IsDir()
 }

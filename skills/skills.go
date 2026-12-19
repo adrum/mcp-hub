@@ -53,6 +53,11 @@ type Home struct {
 	Canonical string `json:"canonical"`
 	Claude    string `json:"claude"`
 	Lock      string `json:"lock"`
+	// Apps holds the hub's copies of skills apps ship (Xcode's); "" for none.
+	Apps string `json:"apps,omitempty"`
+	// Folders are the other skill folders the hub serves; a skill in one
+	// wins over an app's of the same name.
+	Folders []string `json:"-"`
 }
 
 // HomeFor is the skills layout for a hub layout.
@@ -63,6 +68,7 @@ func HomeFor(l config.Layout) Home {
 		Canonical: filepath.Join(h, ".agents", "skills"),
 		Claude:    filepath.Join(h, ".claude", "skills"),
 		Lock:      filepath.Join(h, ".agents", ".skill-lock.json"),
+		Apps:      filepath.Join(filepath.Dir(l.SkillsDir), "app-skills"),
 	}
 }
 
@@ -411,6 +417,10 @@ func dropLink(dir, name string) {
 
 // managed says whether the hub's store holds the skill.
 func (h Home) managed(name string) bool {
+	// In the npx layout an app skill's link sits in the store itself.
+	if h.appLink(h.Store, name) {
+		return false
+	}
 	_, err := os.Stat(filepath.Join(h.Store, name, "SKILL.md"))
 	return h.Store != "" && err == nil
 }
@@ -556,6 +566,10 @@ func Add(h Home, o AddOptions) (*protocol.SkillsAdded, error) {
 func install(h Home, l *lock, src Source, commit string, s found, agents []string) error {
 	dest := h.storePath(s.Name)
 	prev := l.entry(s.Name)
+	// Checked first: failing at the link would leave a half-installed copy.
+	if h.appLink(h.Claude, s.Name) || h.appLink(h.Canonical, s.Name) {
+		return fmt.Errorf("Xcode's %s is turned on; turn it off first (skills set %s --enabled off)", s.Name, s.Name)
+	}
 	if h.managed(s.Name) && prev != nil && str(prev, "sourceUrl") != src.URL {
 		return fmt.Errorf("%s came from %s; remove it first to install this one", s.Name, str(prev, "source"))
 	}
@@ -629,7 +643,17 @@ func List(h Home, served func(name string) bool, folderServed func(name string) 
 	if err != nil {
 		return nil, err
 	}
+	h.SyncXcodeSkills()
 	names := map[string]bool{}
+	if dir := h.XcodeSkillsDir(); dir != "" {
+		found, _ := skillDirs(dir)
+		for _, n := range found {
+			// Not one the person's own skill of that name replaces.
+			if h.appSkill(n) != "" {
+				names[n] = true
+			}
+		}
+	}
 	for i, dir := range []string{h.Store, h.Canonical, h.Claude} {
 		if dir == "" || (i == 1 && dir == h.Store) {
 			continue
@@ -652,7 +676,12 @@ func List(h Home, served func(name string) bool, folderServed func(name string) 
 		m.Copies = h.copies(name)
 		m.Claude, m.AgentsLink = linkState(h.Claude, name), linkState(h.Canonical, name)
 		m.ClaudeTarget, m.AgentsTarget = linkTarget(h.Claude, name), linkTarget(h.Canonical, name)
+		app := h.appSkill(name)
 		switch {
+		case app != "":
+			m.Kind, m.Path, m.Linkable = "app", app, true
+			m.Source = strings.TrimSpace("Xcode " + readXcodeInfo(h.XcodeSkillsDir()).Version)
+			m.Hub = served != nil && served(name)
 		case m.Managed:
 			m.Path = h.storePath(name)
 			m.Store = "this"
@@ -673,7 +702,7 @@ func List(h Home, served func(name string) bool, folderServed func(name string) 
 					break
 				}
 			}
-			if t, err := filepath.EvalSymlinks(m.Path); err == nil && strings.Contains(t, ".app/") {
+			if t, err := filepath.EvalSymlinks(m.Path); err == nil && (strings.Contains(t, ".app/") || strings.Contains(filepath.ToSlash(t), "/app-skills/")) {
 				m.Kind = "app"
 			}
 		}
@@ -681,7 +710,7 @@ func List(h Home, served func(name string) bool, folderServed func(name string) 
 			_, m.Description = frontMatter(string(data))
 			m.Version = frontVersion(string(data))
 		}
-		if le := l.entry(name); le != nil {
+		if le := l.entry(name); le != nil && app == "" {
 			m.Kind, m.Source, m.SourceType = "source", str(le, "source"), str(le, "sourceType")
 			m.UpdatedAt, m.Commit = str(le, "updatedAt"), str(le, "commit")
 		}
@@ -844,13 +873,28 @@ func Manage(h Home, name, keep string) error {
 // SetLink links a managed skill for an agent (claude-code or agents), or
 // unlinks it.
 func SetLink(h Home, name, agent string, on bool) error {
-	if !h.managed(name) {
-		return fmt.Errorf("%s isn't managed by %s; manage it first", name, AppName)
-	}
+	h.SyncXcodeSkills()
 	if agent != AgentClaude && agent != AgentAgents {
 		return fmt.Errorf("links are for claude-code or agents, not %q", agent)
 	}
 	dir := h.linkDir(agent)
+	// A link to an app's skill can always be turned off, even once the
+	// skill is gone or another of its name has taken over.
+	if !on && h.appLink(dir, name) {
+		dropLink(dir, name)
+		return nil
+	}
+	app := h.appSkill(name)
+	if app == "" && !h.managed(name) {
+		return fmt.Errorf("%s isn't managed by %s; manage it first", name, AppName)
+	}
+	if app != "" {
+		if on {
+			return ensureLink(dir, name, app)
+		}
+		dropLink(dir, name)
+		return nil
+	}
 	if h.ownFolder(agent) {
 		if on {
 			return nil
