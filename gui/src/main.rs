@@ -1274,10 +1274,38 @@ fn servers_page(p: Palette, st: &State) -> El {
     } else {
         page = page.child(group(p, servers.iter().map(|srv| server_row(p, st, srv)).collect(), 56.0));
     }
+    if offer_xcode_tools(servers, xcode_has_tools()) {
+        page = page.child(xcode_card(p, st));
+    }
     for sk in list(&st.snap, &["servers", "skipped"]) {
         page = page.child(warning(p, &format!("{}: {}", s(sk, &["name"]), s(sk, &["reason"]))));
     }
     page
+}
+
+/// Whether the selected Xcode has `mcpbridge`, its tools as an MCP server.
+/// Read from the link `xcode-select` keeps: running `xcrun` on a Mac without
+/// developer tools asks to install them.
+fn xcode_has_tools() -> bool {
+    cfg!(target_os = "macos") && std::path::Path::new("/var/db/xcode_select_link/usr/bin/mcpbridge").exists()
+}
+
+/// Offer Xcode's tools until a server runs them (or has taken the name).
+fn offer_xcode_tools(servers: &[Value], has_tools: bool) -> bool {
+    has_tools && !servers.iter().any(|srv| s(srv, &["name"]) == "xcode" || s(srv, &["command"]).contains("mcpbridge"))
+}
+
+fn xcode_card(p: Palette, st: &State) -> El {
+    let add = match st.busy.contains("add-xcode") {
+        true => spinner(p, 16.0),
+        false => button(p, "Add Xcode Tools", false)
+            .on_press(|st: &mut State| act(st, "add-xcode", args(&["servers", "add", "xcode", "--", "xcrun", "mcpbridge"]))),
+    };
+    col()
+        .w_full()
+        .gap(8.0)
+        .child(section(p, "Xcode", add))
+        .child(note(p, "Give your agents Xcode's own tools, which some of Apple's skills use. They work on the project open in Xcode and can change it, and Xcode may ask you to allow the connection."))
 }
 
 fn warning(p: Palette, t: &str) -> El {
@@ -2349,4 +2377,18 @@ fn main() {
         ];
         windows
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xcode_tools_are_offered_until_a_server_has_them() {
+        let server = |name: &str, command: &str| serde_json::json!({ "name": name, "command": command });
+        assert!(offer_xcode_tools(&[server("docs", "npx docs")], true));
+        assert!(!offer_xcode_tools(&[], false));
+        assert!(!offer_xcode_tools(&[server("apple", "xcrun mcpbridge")], true));
+        assert!(!offer_xcode_tools(&[server("xcode", "something else")], true));
+    }
 }
