@@ -543,7 +543,7 @@ func (a *app) skillsCmd() *cobra.Command {
 				return a.edit(protocol.MethodSkillEnable, map[string]any{"skill": id, "enabled": on}, func(path string) (string, error) { return config.SetSkillEnabled(path, id, on) })
 			}}
 	}
-	cmd.AddCommand(list, a.skillFindCmd(), a.skillAuditCmd(), a.skillAddCmd(), a.skillCheckCmd(), a.skillUpdateCmd(), a.skillManageCmd(), a.skillRemoveCmd(), a.skillSetCmd(), a.skillStoreCmd(), a.skillShowCmd(), folders, toggle(true), toggle(false))
+	cmd.AddCommand(list, a.skillFindCmd(), a.skillAuditCmd(), a.skillAddCmd(), a.skillCheckCmd(), a.skillUpdateCmd(), a.skillManageCmd(), a.skillRemoveCmd(), a.skillSetCmd(), a.skillStoreCmd(), a.skillShowCmd(), a.skillExportCmd(), folders, toggle(true), toggle(false))
 	return cmd
 }
 

@@ -326,6 +326,60 @@ func (a *app) skillShowCmd() *cobra.Command {
 	return cmd
 }
 
+func (a *app) skillExportCmd() *cobra.Command {
+	out, force, keepBoth := ".", false, false
+	cmd := &cobra.Command{
+		Use:   "export NAME...",
+		Short: "Package skills as .skill files to share",
+		Long: "Write each skill to NAME.skill, a zip of its folder that Claude accepts as an upload.\n" +
+			"Works for any installed skill, Xcode's, and those in folders the hub serves.",
+		Example: "  mcp-hub skills export swiftui-specialist --output ~/Downloads",
+		Args:    cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			exist := skills.ExistsFail
+			switch {
+			case force:
+				exist = skills.ExistsReplace
+			case keepBoth:
+				exist = skills.ExistsNumber
+			}
+			results := []protocol.SkillResult{}
+			var why []string
+			for _, name := range args {
+				r := protocol.SkillResult{Name: name, Status: "exported"}
+				err := fmt.Errorf("no installed skill named %s", name)
+				if dir := a.skillFolder(name); dir != "" {
+					r.To, err = skills.Export(dir, name, config.Expand(out, "."), exist)
+				}
+				if err != nil {
+					r.Status, r.Error = "failed", err.Error()
+					why = append(why, r.Error)
+				}
+				results = append(results, r)
+			}
+			res := map[string]any{"results": results}
+			human := func(w io.Writer) {
+				for _, r := range results {
+					if r.Status == "failed" {
+						fmt.Fprintf(w, "✗ %s: %s\n", r.Name, r.Error)
+					} else {
+						fmt.Fprintf(w, "✓ %s\n", config.Tilde(r.To))
+					}
+				}
+			}
+			if len(why) > 0 {
+				return a.failWith(strings.Join(why, "; "), res, human)
+			}
+			return a.print(res, human)
+		},
+	}
+	cmd.Flags().StringVarP(&out, "output", "o", out, "the folder to write to")
+	cmd.Flags().BoolVar(&force, "force", false, "replace a .skill file that's there")
+	cmd.Flags().BoolVar(&keepBoth, "keep-both", false, "if one is there, write \"NAME 2.skill\" beside it")
+	cmd.MarkFlagsMutuallyExclusive("force", "keep-both")
+	return cmd
+}
+
 func (a *app) skillRemoveCmd() *cobra.Command {
 	yes := false
 	cmd := &cobra.Command{

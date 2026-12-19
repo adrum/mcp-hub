@@ -1712,6 +1712,21 @@ fn view_skill(st: &mut State, name: String) {
     });
 }
 
+/// Write a skill to ~/Downloads as a .skill file and show it.
+fn export_skill(st: &mut State, name: String) {
+    run(st, &format!("export-{name}"), args(&["skills", "export", &name, "--output", "~/Downloads", "--keep-both"]), |st, tx, r| match r {
+        Ok(v) => {
+            let file = list(&v, &["results"]).first().map(|r| s(r, &["to"]).to_string()).unwrap_or_default();
+            if let Err(e) = cli::reveal(&file) {
+                toast(st, tx, e, true);
+            } else {
+                toast(st, tx, format!("Exported to {}", tilde(&file)), false);
+            }
+        }
+        Err(e) => toast(st, tx, e, true),
+    });
+}
+
 /// The skill viewer: its SKILL.md in full, selectable, and the files
 /// beside it. Escape or a click outside closes it.
 fn skill_viewer(p: Palette, v: &Value) -> El {
@@ -1720,6 +1735,7 @@ fn skill_viewer(p: Palette, v: &Value) -> El {
     let content = s(v, &["content"]).to_string();
     let files: Vec<String> = list(v, &["files"]).iter().filter_map(Value::as_str).map(String::from).collect();
     let (copy_text, reveal_path) = (content.clone(), path.clone());
+    let export_name = name.clone();
     let mut body = col()
         .w_full()
         .gap(14.0)
@@ -1766,6 +1782,7 @@ fn skill_viewer(p: Palette, v: &Value) -> El {
                         .child(text(format!("{path}/SKILL.md")).font(mono(11.0, 450.0)).color(p.secondary).truncate_head()),
                 )
                 .child(button(p, "Copy", false).on_press_tx(move |st: &mut State, tx| copy(st, tx, &copy_text, "Copied SKILL.md")))
+                .child(button(p, "Export", false).help("Save it to Downloads as a .skill file").on_press(move |st: &mut State| export_skill(st, export_name.clone())))
                 .child(button(p, "Show in Finder", false).on_press_tx(move |st: &mut State, tx| {
                     if let Err(e) = cli::reveal(&reveal_path) {
                         toast(st, tx, e, true);

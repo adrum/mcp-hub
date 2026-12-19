@@ -60,6 +60,7 @@ mcp-hub skills set some-skill --claude-code off --hub on
 mcp-hub skills show some-skill                          # its SKILL.md and files
 mcp-hub skills store npx                                # or hub: where installed skills live
 mcp-hub skills remove some-skill
+mcp-hub skills export some-skill -o ~/Downloads          # some-skill.skill, to share
 ```
 
 The skills Apple ships with Xcode 27 are listed too, as `app` skills. They're off until you turn them on with `skills set` (Claude Code, agents, hub). mcp-hub keeps a copy and refreshes it when Xcode changes, so the links survive updates.
@@ -84,7 +85,7 @@ mcp-hub status             hub, servers, sessions (--watch streams snapshots)
 mcp-hub servers            list; add, set (--mode, --url, --header), remove, enable, disable, restart, show
 mcp-hub servers move NAME --to AGENT [--keep]   run a hub server in an agent instead
 mcp-hub servers login|logout NAME               sign the hub in to (or out of) a remote server
-mcp-hub skills             list; add, update, check, remove, set, show, store, manage, folders add|remove
+mcp-hub skills             list; add, update, check, remove, set, show, export, store, manage, folders add|remove
 mcp-hub sessions           connected agent sessions
 mcp-hub import             copy Claude Code's user-scope stdio servers into the hub (--dry-run, --force)
 mcp-hub agents             how to connect agents; agents add|remove AGENT

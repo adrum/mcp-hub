@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"archive/zip"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -45,6 +46,24 @@ func TestXcodeSkillsAndExport(t *testing.T) {
 			installed(e)
 			if b, err := os.ReadFile(filepath.Join(claude, "SKILL.md")); err != nil || !strings.Contains(string(b), "# newer") {
 				t.Fatalf("%s %v", b, err)
+			}
+
+			out := filepath.Join(e.root, "out")
+			os.MkdirAll(out, 0o755)
+			e.cli("skills", "export", "swifty", "-o", out)
+			z, err := zip.OpenReader(filepath.Join(out, "swifty.skill"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer z.Close()
+			if len(z.File) != 1 || z.File[0].Name != "swifty/SKILL.md" {
+				t.Fatalf("zip holds %v", z.File)
+			}
+
+			// Exporting again keeps the first file.
+			e.cli("skills", "export", "swifty", "-o", out, "--keep-both")
+			if _, err := os.Stat(filepath.Join(out, "swifty 2.skill")); err != nil {
+				t.Fatal(err)
 			}
 
 			// Installing a skill by the same name waits until Xcode's is off,
@@ -108,4 +127,14 @@ func TestXcodeSkillsEdges(t *testing.T) {
 		t.Fatalf("link left: %v", err)
 	}
 
+	// Nothing is exported into the skill itself.
+	own := filepath.Join(claude, "Big")
+	writeSkill(t, own, "Big", "Big.", "# big\n")
+	if res := e.cli("skills", "export", "Big", "-o", own); !strings.Contains(fmt.Sprint(res), "own folder") {
+		t.Fatalf("export said %v", res)
+	}
+	e.cli("skills", "export", "Big", "-o", e.root)
+	if _, err := os.Stat(filepath.Join(e.root, "Big.skill")); err != nil {
+		t.Fatal(err)
+	}
 }
