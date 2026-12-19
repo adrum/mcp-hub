@@ -861,7 +861,7 @@ func (h *Hub) serversReport() protocol.ServersReport {
 	if skipped == nil {
 		skipped = []protocol.Skipped{}
 	}
-	return protocol.ServersReport{HubRunning: true, Servers: states, Skipped: skipped}
+	return protocol.ServersReport{HubRunning: true, Servers: states, Skipped: skipped, OfferXcodeTools: offerXcodeTools(states)}
 }
 
 func (h *Hub) sessionsReport() protocol.SessionsReport {
@@ -1215,6 +1215,7 @@ func OfflineServers(cfg *config.Config, l config.Layout) protocol.ServersReport 
 		}
 		rep.Servers = append(rep.Servers, st)
 	}
+	rep.OfferXcodeTools = offerXcodeTools(rep.Servers)
 	return rep
 }
 

@@ -212,6 +212,8 @@ type ServersReport struct {
 	HubRunning bool          `json:"hubRunning"`
 	Servers    []ServerState `json:"servers"`
 	Skipped    []Skipped     `json:"skipped"`
+	// OfferXcodeTools: suggest `servers add xcode -- xcrun mcpbridge`.
+	OfferXcodeTools bool `json:"offerXcodeTools,omitempty"`
 }
 
 // SessionInfo is one connected agent session.
