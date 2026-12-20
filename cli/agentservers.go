@@ -137,7 +137,7 @@ func (a *app) agentServersCmd() *cobra.Command {
 		Short: "List and change the MCP servers your agents run themselves",
 		Long: "Each agent has its own MCP servers besides MCP Hub. These commands list them, add,\n" +
 			"change and remove them (Claude Code and Codex through their own CLIs, Claude Desktop,\n" +
-			"Cursor, VS Code and OpenCode in their config files), backing up the config first, and\n" +
+			"Grok Build, VS Code and OpenCode in their config files), backing up the config first, and\n" +
 			"move them to the hub.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {

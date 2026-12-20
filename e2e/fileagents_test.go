@@ -228,3 +228,21 @@ func TestOpenCodeAgent(t *testing.T) {
 		t.Fatalf("hub entry: %s", b)
 	}
 }
+
+// Cursor is Grok Build now; a new install has only the new app name.
+func TestGrokBuild(t *testing.T) {
+	e := newEnv(t)
+	os.MkdirAll(filepath.Join(e.userHome(), "Applications", "Grok Build.app"), 0o755)
+	os.MkdirAll(filepath.Join(e.userHome(), ".cursor"), 0o755)
+	os.WriteFile(filepath.Join(e.userHome(), ".cursor", "mcp.json"), []byte(`{"mcpServers":{"docs":{"command":"docs-mcp"}}}`), 0o644)
+	if r := e.cli("agents", "servers", "move", "grok-build", "docs", "--keep"); r["exitError"] != nil {
+		t.Fatal(r)
+	}
+	if e.serverState("docs")["command"] != "docs-mcp" {
+		t.Fatal(e.cli("servers"))
+	}
+	out, err := e.cliRaw("agents", "servers")
+	if err != nil || !strings.Contains(string(out), "Grok Build (") || strings.Contains(string(out), "Grok Build: not installed") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}

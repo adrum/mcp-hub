@@ -11,7 +11,7 @@ import (
 	"github.com/adrum/mcp-hub/config"
 )
 
-// Agents with no CLI for their MCP servers (Claude Desktop, Cursor, VS
+// Agents with no CLI for their MCP servers (Claude Desktop, Grok Build, VS
 // Code) keep them in a JSON file. MCP Hub changes only the servers object
 // in it, keeping the other settings and the order of what's there; the
 // caller backs the file up first. A file with comments (VS Code allows
@@ -390,8 +390,11 @@ var (
 		remoteHint: "add remote servers in Claude Desktop under Settings › Connectors, or move them to the hub",
 	}}
 	cursor = fileAgent{fileFormat{
-		id: Cursor, name: "Cursor",
-		apps:   []string{"/Applications/Cursor.app", filepath.Join(config.Home(), "Applications", "Cursor.app")},
+		// Cursor until November 2026. Updated installs keep the old app
+		// name, new ones don't; the config stayed where it was.
+		id: Cursor, name: "Grok Build",
+		apps: []string{"/Applications/Grok Build.app", filepath.Join(config.Home(), "Applications", "Grok Build.app"),
+			"/Applications/Cursor.app", filepath.Join(config.Home(), "Applications", "Cursor.app")},
 		file:   func() string { return filepath.Join(config.Home(), ".cursor", "mcp.json") },
 		key:    "mcpServers",
 		remote: true,

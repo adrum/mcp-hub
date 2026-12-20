@@ -73,7 +73,7 @@ MCP Hub (`mcp-hub-gui`, bundled as `MCP Hub.app` by `gui/scripts/bundle.sh`) is 
 
 - **Servers**: add (local or remote), edit, choose how each runs (shared, per session, per project), sign in, turn on or off, restart, move to an agent, remove.
 - **Skills**: browse skills.sh, install from a source, update, read a skill's SKILL.md, remove, choose Claude Code, agents and the hub per skill.
-- **Settings**: Dock and menu bar, where installed skills live, start at login, keep the hub running; and each agent's own MCP servers (Claude Code, Codex, Claude Desktop, Cursor, VS Code, OpenCode): add, edit, remove, move to the hub.
+- **Settings**: Dock and menu bar, where installed skills live, start at login, keep the hub running; and each agent's own MCP servers (Claude Code, Codex, Claude Desktop, Grok Build, VS Code, OpenCode): add, edit, remove, move to the hub.
 
 It's a thin wrapper over the CLI: it reads `mcp-hub status --watch --json` and runs `mcp-hub --json …` for every action.
 
@@ -100,7 +100,7 @@ mcp-hub claude|codex|opencode   start an agent, or resume any agent's session in
 mcp-hub link               add the short `hub` command (~/.local/bin/hub); --remove takes it away
 ```
 
-`AGENT` is `claude-code`, `codex`, `claude-desktop`, `cursor`, `vscode` or `opencode`. Claude Code and Codex are changed through their own CLIs; Claude Desktop, Cursor, VS Code and OpenCode (`~/.config/opencode/opencode.json`, under `mcp`) through their JSON config files (only the servers, keeping everything else; a VS Code file with comments isn't rewritten). Each agent's config is backed up first, in `Data/backups/`.
+`AGENT` is `claude-code`, `codex`, `claude-desktop`, `cursor`, `vscode` or `opencode`. `cursor` is Grok Build, Cursor's new name (`grok-build` works too). Claude Code and Codex are changed through their own CLIs; Claude Desktop, Grok Build, VS Code and OpenCode (`~/.config/opencode/opencode.json`, under `mcp`) through their JSON config files (only the servers, keeping everything else; a VS Code file with comments isn't rewritten). Each agent's config is backed up first, in `Data/backups/`.
 
 Every command takes `--json`. While the hub runs, edits go through it and apply at once; otherwise they go straight to the config file. `import` never edits `~/.claude.json`: it prints the `claude mcp add`/`remove` commands that switch Claude Code over; porthole comes in per session and glab per project.
 

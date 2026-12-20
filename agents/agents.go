@@ -1,7 +1,7 @@
 // Package agents reads and changes the MCP servers agents are configured
 // with. Claude Code and Codex are changed through their own CLIs (`claude
 // mcp`, `codex mcp`), so their config files are only ever written by them;
-// Claude Desktop, Cursor, VS Code and OpenCode have no such CLI, so their JSON files
+// Claude Desktop, Grok Build, VS Code and OpenCode have no such CLI, so their JSON files
 // are edited (see files.go). A copy of the config is kept before each
 // change.
 package agents
@@ -64,7 +64,7 @@ func Get(id string) (Agent, error) {
 		return codex{}, nil
 	case ClaudeDesktop:
 		return claudeDesktop, nil
-	case Cursor:
+	case Cursor, "grok-build":
 		return cursor, nil
 	case VSCode, "code":
 		return vscode, nil
