@@ -13,7 +13,7 @@ import (
 // passes the label from BUNDLE_ID in .env): -ldflags "-X main.version=1.2.3
 // -X main.launchAgentLabel=com.example.mcp-hub.daemon".
 var (
-	version          = "0.10.0"
+	version          = "0.11.0"
 	launchAgentLabel = "local.mcp-hub.daemon"
 )
 
