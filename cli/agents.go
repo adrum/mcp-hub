@@ -65,7 +65,7 @@ func (a *app) importOptions(req protocol.ImportRequest) config.ImportOptions {
 }
 
 func renderImport(w io.Writer, p *protocol.ImportPlan) {
-	fmt.Fprintf(w, "Reading user-scope mcpServers from %s\n", config.Tilde(p.From))
+	fmt.Fprintf(w, "Reading servers from %s\n", config.Tilde(p.From))
 	verb := "Imported into"
 	if p.DryRun {
 		verb = "Would import into"

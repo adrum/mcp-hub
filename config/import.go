@@ -56,7 +56,8 @@ func Import(o ImportOptions) (*protocol.ImportPlan, error) {
 	if err != nil {
 		return nil, fmt.Errorf("can't read %s: %w", from, err)
 	}
-	agent, err := protocol.Decode(text)
+	// opencode.jsonc may have comments.
+	agent, err := protocol.Decode(StripJSONC(text))
 	if err != nil {
 		return nil, fmt.Errorf("%s isn't JSON: %w", Tilde(from), err)
 	}
@@ -118,6 +119,10 @@ func planImport(agent any, existing []any, o ImportOptions) (*protocol.ImportPla
 	var adds []Server
 	root, _ := agent.(map[string]any)
 	servers, _ := root["mcpServers"].(map[string]any)
+	mcp, openCode := root["mcp"].(map[string]any)
+	if openCode = openCode && servers == nil; openCode {
+		servers = fromOpenCode(mcp)
+	}
 	names := make([]string, 0, len(servers))
 	for n := range servers {
 		names = append(names, n)
@@ -156,7 +161,7 @@ func planImport(agent any, existing []any, o ImportOptions) (*protocol.ImportPla
 		if m, ok := ModeFor[name]; ok {
 			mode = m
 		}
-		entry := map[string]any{"name": name, "command": command, "args": cfg["args"], "env": cfg["env"], "enabled": true, "mode": mode}
+		entry := map[string]any{"name": name, "command": command, "args": cfg["args"], "env": cfg["env"], "enabled": cfg["enabled"] != false, "mode": mode}
 		if cwd, ok := cfg["cwd"].(string); ok {
 			entry["cwd"] = cwd
 		}
@@ -195,7 +200,8 @@ func planImport(agent any, existing []any, o ImportOptions) (*protocol.ImportPla
 		}
 		plan.Items = append(plan.Items, item)
 	}
-	if len(switched) > 0 {
+	// The commands are Claude Code's, so there are none for OpenCode.
+	if len(switched) > 0 && !openCode {
 		add := []string{"claude", "mcp", "add", "--scope", "user", o.ServerName, "--"}
 		for _, w := range o.AddCommand {
 			add = append(add, Quote(w))
@@ -206,4 +212,22 @@ func planImport(agent any, existing []any, o ImportOptions) (*protocol.ImportPla
 		}
 	}
 	return plan, adds
+}
+
+// fromOpenCode puts OpenCode's servers (under "mcp", the command as one
+// list, "environment" for env) in the shape Claude Code's config has.
+func fromOpenCode(mcp map[string]any) map[string]any {
+	out := map[string]any{}
+	for name, v := range mcp {
+		in, _ := v.(map[string]any)
+		cfg := map[string]any{"type": "stdio", "env": in["environment"], "cwd": in["cwd"], "enabled": in["enabled"]}
+		if in["type"] == "remote" {
+			cfg["type"], cfg["url"] = "remote", in["url"]
+		}
+		if argv, ok := in["command"].([]any); ok && len(argv) > 0 {
+			cfg["command"], cfg["args"] = argv[0], argv[1:]
+		}
+		out[name] = cfg
+	}
+	return out
 }

@@ -352,58 +352,11 @@ func readDoc(path string) (*object, error) {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return &object{values: map[string]json.RawMessage{}}, nil
 	}
-	o, err := parseObject(stripJSONC(raw))
+	o, err := parseObject(config.StripJSONC(raw))
 	if err != nil {
 		return nil, fmt.Errorf("%s isn't a JSON object: %v", config.Tilde(path), err)
 	}
 	return o, nil
-}
-
-// stripJSONC removes comments and trailing commas outside strings.
-func stripJSONC(b []byte) []byte {
-	var out []byte
-	inStr := false
-	for i := 0; i < len(b); i++ {
-		c := b[i]
-		if inStr {
-			out = append(out, c)
-			if c == '\\' && i+1 < len(b) {
-				i++
-				out = append(out, b[i])
-			} else if c == '"' {
-				inStr = false
-			}
-			continue
-		}
-		switch {
-		case c == '"':
-			inStr = true
-			out = append(out, c)
-		case c == '/' && i+1 < len(b) && b[i+1] == '/':
-			for i < len(b) && b[i] != '\n' {
-				i++
-			}
-			i--
-		case c == '/' && i+1 < len(b) && b[i+1] == '*':
-			i += 2
-			for i+1 < len(b) && !(b[i] == '*' && b[i+1] == '/') {
-				i++
-			}
-			i++
-		case c == ',':
-			j := i + 1
-			for j < len(b) && (b[j] == ' ' || b[j] == '\t' || b[j] == '\n' || b[j] == '\r') {
-				j++
-			}
-			if j < len(b) && (b[j] == '}' || b[j] == ']') {
-				continue
-			}
-			out = append(out, c)
-		default:
-			out = append(out, c)
-		}
-	}
-	return out
 }
 
 // hasComments: the file has // or /* */ comments outside strings.
