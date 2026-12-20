@@ -1452,7 +1452,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "mcp-hub-gui"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "dispatch2",
  "objc2 0.6.5",
