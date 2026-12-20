@@ -10,6 +10,8 @@ import (
 	"os"
 	"strings"
 
+	"github.com/spf13/cobra"
+
 	"github.com/adrum/mcp-hub/cli"
 	"github.com/adrum/mcp-hub/config"
 )
@@ -28,6 +30,16 @@ func main() {
 			}
 			return list
 		}
+	}
+	// Mounted under another command, as `butler ai` is.
+	if parent := os.Getenv("EMBED_PARENT"); parent != "" {
+		o.Use = "ai"
+		root := &cobra.Command{Use: parent, SilenceUsage: true}
+		root.AddCommand(cli.NewCommand(o))
+		if root.Execute() != nil {
+			os.Exit(1)
+		}
+		return
 	}
 	cli.Main(o)
 }

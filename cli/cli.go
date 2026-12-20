@@ -203,6 +203,7 @@ func NewCommand(o Options) *cobra.Command {
 	}
 	a.jsonErrors(root)
 	a.root = root
+	a.brandHelp(root)
 	return root
 }
 
