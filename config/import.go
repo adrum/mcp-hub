@@ -56,9 +56,16 @@ func Import(o ImportOptions) (*protocol.ImportPlan, error) {
 	if err != nil {
 		return nil, fmt.Errorf("can't read %s: %w", from, err)
 	}
-	// opencode.jsonc may have comments.
-	agent, err := protocol.Decode(StripJSONC(text))
-	if err != nil {
+	var agent any
+	if strings.HasSuffix(from, ".toml") {
+		// Grok Build's config.toml.
+		servers, err := GrokServers(text)
+		if err != nil {
+			return nil, fmt.Errorf("%s isn't TOML: %w", Tilde(from), err)
+		}
+		agent = map[string]any{"mcpServers": servers, "toml": true}
+	} else if agent, err = protocol.Decode(StripJSONC(text)); err != nil {
+		// opencode.jsonc may have comments.
 		return nil, fmt.Errorf("%s isn't JSON: %w", Tilde(from), err)
 	}
 	existingText, err := ReadText(o.ConfigFile)
@@ -123,6 +130,7 @@ func planImport(agent any, existing []any, o ImportOptions) (*protocol.ImportPla
 	if openCode = openCode && servers == nil; openCode {
 		servers = fromOpenCode(mcp)
 	}
+	other := openCode || root["toml"] == true
 	names := make([]string, 0, len(servers))
 	for n := range servers {
 		names = append(names, n)
@@ -200,8 +208,8 @@ func planImport(agent any, existing []any, o ImportOptions) (*protocol.ImportPla
 		}
 		plan.Items = append(plan.Items, item)
 	}
-	// The commands are Claude Code's, so there are none for OpenCode.
-	if len(switched) > 0 && !openCode {
+	// The commands are Claude Code's, so there are none for the others.
+	if len(switched) > 0 && !other {
 		add := []string{"claude", "mcp", "add", "--scope", "user", o.ServerName, "--"}
 		for _, w := range o.AddCommand {
 			add = append(add, Quote(w))

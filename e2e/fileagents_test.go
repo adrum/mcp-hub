@@ -235,7 +235,7 @@ func TestGrokBuild(t *testing.T) {
 	os.MkdirAll(filepath.Join(e.userHome(), "Applications", "Grok Build.app"), 0o755)
 	os.MkdirAll(filepath.Join(e.userHome(), ".cursor"), 0o755)
 	os.WriteFile(filepath.Join(e.userHome(), ".cursor", "mcp.json"), []byte(`{"mcpServers":{"docs":{"command":"docs-mcp"}}}`), 0o644)
-	if r := e.cli("agents", "servers", "move", "grok-build", "docs", "--keep"); r["exitError"] != nil {
+	if r := e.cli("agents", "servers", "move", "grok-app", "docs", "--keep"); r["exitError"] != nil {
 		t.Fatal(r)
 	}
 	if e.serverState("docs")["command"] != "docs-mcp" {

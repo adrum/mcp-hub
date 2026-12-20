@@ -326,6 +326,12 @@ type AgentInfo struct {
 	// Configured: the agent has the hub as a server (nil when unknown).
 	Configured *bool  `json:"configured,omitempty"`
 	Path       string `json:"path,omitempty"`
+	// InheritsFrom are other agents whose servers this one loads as well as
+	// its own (Grok Build loads Claude Code's and Cursor's), and HubVia
+	// those among them that have the hub: it's already here through them,
+	// so adding it again only makes a second entry of the same name.
+	InheritsFrom []string `json:"inheritsFrom,omitempty"`
+	HubVia       []string `json:"hubVia,omitempty"`
 }
 
 // AgentsReport says how to connect agents to the hub.

@@ -610,7 +610,7 @@ fn uninstall(st: &mut State) {
     let me = st.me.clone();
     thread::spawn(move || {
         let mut errors = Vec::new();
-        let steps: [&[&str]; 7] = [
+        let steps: [&[&str]; 9] = [
             &["uninstall"],
             &["stop"],
             &["agents", "remove", "claude-code"],
@@ -618,6 +618,8 @@ fn uninstall(st: &mut State) {
             &["agents", "remove", "claude-desktop"],
             &["agents", "remove", "cursor"],
             &["agents", "remove", "vscode"],
+            &["agents", "remove", "opencode"],
+            &["agents", "remove", "grok"],
         ];
         for step in steps {
             let argv: Vec<String> = step.iter().map(|s| s.to_string()).collect();
@@ -942,7 +944,7 @@ fn agent_section(l: Look, st: &State, rep: &Value) -> El {
     }
     col().w_full().gap(6.0).child(section(l, &name, rows)).child(
         text(match id.as_str() {
-            "claude-code" | "codex" => format!("{name}'s servers are changed with its own CLI; {} is backed up before each change.", s(rep, &["config"])),
+            "claude-code" | "codex" | "grok" => format!("{name}'s servers are changed with its own CLI; {} is backed up before each change.", s(rep, &["config"])),
             "claude-desktop" => format!("Changes are made in {}, backed up first. Quit and reopen Claude Desktop to load them.", s(rep, &["config"])),
             _ => format!("Changes are made in {}, backed up first; its other settings are kept.", s(rep, &["config"])),
         })

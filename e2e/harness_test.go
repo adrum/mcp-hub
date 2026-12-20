@@ -101,7 +101,7 @@ func (e *env) home() string { return filepath.Join(e.root, "home") }
 func (e *env) fakeAgents() {
 	bin := filepath.Join(e.userHome(), ".local", "bin")
 	os.MkdirAll(bin, 0o755)
-	for _, n := range []string{"claude", "codex"} {
+	for _, n := range []string{"claude", "codex", "grok"} {
 		b, _ := os.ReadFile(agentBin)
 		os.WriteFile(filepath.Join(bin, n), b, 0o755)
 	}

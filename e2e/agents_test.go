@@ -158,3 +158,81 @@ func TestAgentMessagesUseTheEmbeddersName(t *testing.T) {
 		t.Fatalf("crash: %s", got)
 	}
 }
+
+// Grok Build's terminal tool: its servers are read from config.toml and
+// changed with `grok mcp`; it also loads Claude Code's, which the report
+// says, so the hub isn't added a second time.
+func TestGrokBuildCLI(t *testing.T) {
+	e := newEnv(t)
+	e.fakeAgents()
+	os.MkdirAll(filepath.Join(e.userHome(), ".grok"), 0o755)
+	os.WriteFile(filepath.Join(e.userHome(), ".grok", "config.toml"), []byte(`
+disabled_mcp_servers = ["off"]
+
+[mcp_servers.docs]
+command = "docs-mcp"
+args = ["--fast"]
+env = { TOKEN = "t" }
+
+[mcp_servers.off]
+command = "off-mcp"
+
+[mcp_servers.far]
+url = "https://example.com/mcp"
+headers = { A = "b" }
+`), 0o644)
+
+	got := agentServers(e, "grok")
+	if got["docs"]["command"] != "docs-mcp" || dig(got["docs"], "env", "TOKEN") != "t" || got["off"]["enabled"] != false || got["far"]["transport"] != "http" || got["far"]["url"] != "https://example.com/mcp" {
+		t.Fatal(got)
+	}
+
+	// Add and remove go through `grok mcp`.
+	if r := e.cli("agents", "servers", "add", "grok", "notes", "--env", "K=v", "--", "/bin/echo", "hi"); r["exitError"] != nil {
+		t.Fatal(r)
+	}
+	if s := agentServers(e, "grok-build")["notes"]; s["command"] != "/bin/echo" || dig(s, "env", "K") != "v" {
+		t.Fatal(s)
+	}
+	if r := e.cli("agents", "servers", "remove", "grok", "notes"); r["exitError"] != nil {
+		t.Fatal(r)
+	}
+
+	// Claude Code's hub entry is Grok's too, unless Grok turned that off.
+	agentsOf := func() map[string]any {
+		for _, a := range e.cli("agents")["agents"].([]any) {
+			if m := a.(map[string]any); m["name"] == "grok" {
+				return m
+			}
+		}
+		t.Fatal("no grok in the report")
+		return nil
+	}
+	if g := agentsOf(); g["hubVia"] != nil || len(g["inheritsFrom"].([]any)) != 2 {
+		t.Fatal(g)
+	}
+	e.cli("agents", "add", "claude-code")
+	g := agentsOf()
+	if via := g["hubVia"].([]any); len(via) != 1 || via[0] != "claude-code" || g["configured"] != false {
+		t.Fatal(g)
+	}
+	f := filepath.Join(e.userHome(), ".grok", "config.toml")
+	b, _ := os.ReadFile(f)
+	os.WriteFile(f, append(b, "\n[compat.claude]\nmcps = false\n"...), 0o644)
+	if g := agentsOf(); g["hubVia"] != nil || len(g["inheritsFrom"].([]any)) != 1 {
+		t.Fatal(g)
+	}
+
+	// Import reads the TOML, and leaves it alone.
+	before, _ := os.ReadFile(f)
+	out, err := e.cliRaw("import", "--from", f)
+	if err != nil || !strings.Contains(string(out), "+ docs") || !strings.Contains(string(out), "+ off") || strings.Contains(string(out), "claude mcp") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if e.serverState("docs")["command"] != "docs-mcp --fast" || e.serverState("off")["enabled"] != false {
+		t.Fatal(e.cli("servers"))
+	}
+	if after, _ := os.ReadFile(f); string(after) != string(before) {
+		t.Fatalf("config.toml changed:\n%s", after)
+	}
+}

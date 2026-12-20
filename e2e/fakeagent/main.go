@@ -1,7 +1,7 @@
-// A stand-in for the `claude` and `codex` CLIs' `mcp` subcommands, for the
+// A stand-in for the `claude`, `codex` and `grok` CLIs' `mcp` subcommands, for the
 // end-to-end tests. Run as claude it keeps ~/.claude.json's mcpServers; run
 // as codex it keeps ~/.codex/servers.json and answers `mcp list --json` the
-// way codex does.
+// way codex does; as grok it keeps $GROK_HOME or ~/.grok's config.toml.
 package main
 
 import (
@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/BurntSushi/toml"
 )
 
 func load(path string) map[string]any {
@@ -117,7 +119,72 @@ func main() {
 		default:
 			fail("unfaked: %v", args)
 		}
+	case "grok":
+		dir := os.Getenv("GROK_HOME")
+		if dir == "" {
+			dir = filepath.Join(home, ".grok")
+		}
+		path := filepath.Join(dir, "config.toml")
+		doc := map[string]any{}
+		if b, err := os.ReadFile(path); err == nil {
+			toml.Decode(string(b), &doc)
+		}
+		servers, _ := doc["mcp_servers"].(map[string]any)
+		if servers == nil {
+			servers = map[string]any{}
+		}
+		switch args[1] {
+		case "add": // add [--transport T NAME URL [--header "K: V"]...] | NAME [-e K=V]... -- CMD ARGS...
+			def := map[string]any{}
+			var pos []string
+			env, headers := map[string]any{}, map[string]any{}
+			for i := 2; i < len(args); i++ {
+				switch args[i] {
+				case "--transport":
+					i++
+				case "--header":
+					k, v, _ := strings.Cut(args[i+1], ": ")
+					headers[k] = v
+					i++
+				case "-e":
+					k, v, _ := strings.Cut(args[i+1], "=")
+					env[k] = v
+					i++
+				case "--":
+					def["command"] = args[i+1]
+					def["args"] = args[i+2:]
+					i = len(args)
+				default:
+					pos = append(pos, args[i])
+				}
+			}
+			if len(pos) == 2 {
+				def["url"] = pos[1]
+			}
+			if len(env) > 0 {
+				def["env"] = env
+			}
+			if len(headers) > 0 {
+				def["headers"] = headers
+			}
+			if _, ok := servers[pos[0]]; ok {
+				fail("MCP server %s already exists", pos[0])
+			}
+			servers[pos[0]] = def
+		case "remove": // remove NAME --scope user
+			if _, ok := servers[args[2]]; !ok {
+				fail("no MCP server named %s", args[2])
+			}
+			delete(servers, args[2])
+		default:
+			fail("unfaked: %v", args)
+		}
+		doc["mcp_servers"] = servers
+		os.MkdirAll(dir, 0o755)
+		f, _ := os.Create(path)
+		toml.NewEncoder(f).Encode(doc)
+		f.Close()
 	default:
-		fail("run me as claude or codex")
+		fail("run me as claude, codex or grok")
 	}
 }

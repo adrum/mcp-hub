@@ -146,6 +146,16 @@ func (a *app) agentsCmd() *cobra.Command {
 						info.Configured = &on
 					}
 				}
+				if inh, ok := ag.(agents.Inheriting); ok {
+					info.InheritsFrom = inh.InheritsFrom()
+					for _, id := range info.InheritsFrom {
+						if from, err := agents.Get(id); err == nil && from.CLI() != "" {
+							if r, err := a.agentReport(from); err == nil && r.HubAdded {
+								info.HubVia = append(info.HubVia, id)
+							}
+						}
+					}
+				}
 				rep.Agents = append(rep.Agents, info)
 			}
 			_ = check
@@ -162,6 +172,8 @@ func (a *app) agentsCmd() *cobra.Command {
 						fmt.Fprintf(w, "%s: not found\n", ag.Name())
 					case info.Configured != nil && *info.Configured:
 						fmt.Fprintf(w, "%s: has the hub\n", ag.Name())
+					case len(info.HubVia) > 0:
+						fmt.Fprintf(w, "%s: has the hub through %s\n", ag.Name(), strings.Join(info.HubVia, " and "))
 					default:
 						fmt.Fprintf(w, "%s: doesn't have the hub yet (`%s agents add %s`)\n", ag.Name(), a.Use, info.Name)
 					}
